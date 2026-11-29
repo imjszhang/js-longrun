@@ -2,7 +2,7 @@
 
 Persistent, bounded rounds of work for a long-term project goal. js-longrun decides when a task may run, freezes its inputs, submits work to js-superagent, verifies review evidence and applies results to the owning project.
 
-**Version: `0.2.0-alpha.1` — alpha release.** This version adds coordinator-facing task and settlement facts to the existing configurable task storage and independent service management. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated.
+**Version: `0.2.0-alpha.6`.** This version adds the `0.16` SDK peer range while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Package preparation and registry publication are tracked separately in the [release guide](docs/releasing.md).
 
 ## Responsibilities
 
@@ -28,7 +28,7 @@ npm install --save-exact js-longrun@0.2.0-alpha.1 js-superagent@0.15.0-alpha.16
 
 The package's scripts are authoritative for release checks. Runtime consumers do not need to compile the package. Install optional channel dependencies in the consuming project if its js-superagent deployment needs them, such as the Feishu SDK.
 
-The peer range is `js-superagent@^0.14.0-alpha.1 || ^0.15.0-alpha.0`. Legacy tasks remain tested against published `0.14.0-alpha.1`. The frozen material contract requires material capabilities version 1 and schema 15; unsupported hosts reject it before starting or charging a round. The optional coordinator facts integration uses host facts capabilities version 1, introduced in `0.15.0-alpha.16`; older hosts retain ordinary task behavior and report this integration as unavailable. See [host integration](docs/integration.md) for explicit opt-in and compatibility tests. Updating source files alone does not update a running service.
+The peer range is `js-superagent@^0.14.0-alpha.1 || ^0.15.0-alpha.0 || ^0.16.0-alpha.0`. Legacy tasks remain tested against published `0.14.0-alpha.1`. The frozen material contract requires material capabilities version 1 and schema 15; unsupported hosts reject it before starting or charging a round. The optional coordinator facts integration uses host facts capabilities version 1, introduced in `0.15.0-alpha.16`; older hosts retain ordinary task behavior and report this integration as unavailable. See [host integration](docs/integration.md) for explicit opt-in and compatibility tests. Updating source files alone does not update a running service.
 
 ## Create a task without starting it
 
