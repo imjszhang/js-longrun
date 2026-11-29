@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.6 — 2026-11-29
+
+- Accept the js-superagent `^0.16.0-alpha.0` peer range for the explicit-routing runtime. Preserve the existing legacy peer ranges and locked legacy development baseline.
+- Verify the public observer against state schema 16 after explicit-routing configuration, including reconciliation with every native file event suppressed and no idle writer initialization.
+- No task cadence, service tick, periodic reconciliation, review or settlement behavior changes. Offline package compatibility and registry publication remain separate checks.
+
 ## 0.2.0-alpha.5 — 2026-11-29
 
 - Add independent bounded watcher reconciliation (30 seconds by default), fair serial event/periodic/continuation handling and public capability negotiation. Preserve business tick cadence and default frozen-review/recovery behavior.

@@ -33,13 +33,22 @@ test('candidate observer reconciles another process with zero native events and 
   const root = path.join(scratch, 'project'); fs.mkdirSync(root);
   let driverRuns = 0;
   const registry = sdk.createHarnessRegistry();
-  registry.register({ id: 'observation-fixture', version: '1', roles: ['worker'], validate: value => value, createDriver: () => ({ reportVersion: 2,
+  registry.register({ id: 'observation-fixture', version: '1', roles: ['worker', 'coordinator'], validate: value => value,
+    createAssessor: () => ({ explicitRoutingVersion: 1,
+      async routeExplicit() { assert.fail('Observation cannot route a request'); },
+      async assess() { assert.fail('Observation cannot assess a request'); },
+      async handleEvent() { assert.fail('Observation cannot coordinate a request'); },
+    }), createDriver: () => ({ reportVersion: 2,
     async run() { driverRuns++; assert.fail('observation cannot start a Worker'); },
   }) });
   const open = projectRoot => sdk.createProjectAgent({ projectRoot, harnessRegistry: registry, execution: { driver: 'observation-fixture' } }).init();
   const setup = open(root);
   let ticket;
-  try { await setup.prepareExecution(); ticket = setup.submit({ text: 'Isolated queued observation fixture', managedJobs: false, operatorNotifications: false }).id; }
+  try {
+    setup.configureCoordinator({ assessor: { driver: 'observation-fixture' }, routingMode: 'explicit' }, { expectedRevision: 0 });
+    assert.equal(setup.coordinatorStatus().settings.routingMode, 'explicit');
+    await setup.prepareExecution(); ticket = setup.submit({ text: 'Isolated queued observation fixture', managedJobs: false, operatorNotifications: false }).id;
+  }
   finally { await setup.stop(); setup.close(); }
   let readerOpens = 0, writerOpens = 0, passes = 0;
   const client = watchServiceClient({ projectRoot: root, open: projectRoot => { writerOpens++; return open(projectRoot); },
@@ -63,13 +72,16 @@ test('candidate observer reconciles another process with zero native events and 
   assert.ok(sqlite);
   const monitor = new DatabaseSync(path.join(process.env.JS_SUPERAGENT_HOME, sqlite), { readOnly: true });
   t.after(() => monitor.close());
+  assert.equal(monitor.prepare('PRAGMA user_version').get().user_version, 16);
   const before = monitor.prepare('PRAGMA data_version').get().data_version, initialWriters = writerOpens, initialPasses = passes;
   await until(() => passes >= initialPasses + 3);
   assert.equal(readerOpens, 1); assert.equal(writerOpens, initialWriters);
   assert.equal(monitor.prepare('PRAGMA data_version').get().data_version, before);
   const code = `import * as sdk from ${JSON.stringify(entry)};
     const registry=sdk.createHarnessRegistry();
-    registry.register({id:'observation-fixture',version:'1',roles:['worker'],validate:v=>v,createDriver:()=>({reportVersion:2,run(){throw Error('must not run');}})});
+    registry.register({id:'observation-fixture',version:'1',roles:['worker','coordinator'],validate:v=>v,
+      createAssessor:()=>({explicitRoutingVersion:1,routeExplicit(){throw Error('must not route');},assess(){throw Error('must not assess');},handleEvent(){throw Error('must not coordinate');}}),
+      createDriver:()=>({reportVersion:2,run(){throw Error('must not run');}})});
     const runtime=sdk.createProjectAgent({projectRoot:process.argv[1],harnessRegistry:registry,execution:{driver:'observation-fixture'}}).init();
     try{runtime.cancel(process.argv[2]);}finally{await runtime.stop();runtime.close();}`;
   await execute(process.execPath, ['--input-type=module', '-e', code, root, ticket], { env: process.env });

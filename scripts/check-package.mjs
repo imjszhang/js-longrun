@@ -11,7 +11,7 @@ assert.equal(lock.packages[''].license,p.license);
 assert.match(p.version,/^\d+\.\d+\.\d+-alpha\.\d+$/);
 assert.equal(p.repository.url,'git+https://github.com/imjszhang/js-longrun.git');
 assert.equal(p.publishConfig.registry,'https://registry.npmjs.org/');assert.equal(p.publishConfig.access,'public');
-assert.equal(p.peerDependencies['js-superagent'],'^0.14.0-alpha.1 || ^0.15.0-alpha.0');
+assert.equal(p.peerDependencies['js-superagent'],'^0.14.0-alpha.1 || ^0.15.0-alpha.0 || ^0.16.0-alpha.0');
 assert.equal(lock.packages[''].peerDependencies['js-superagent'],p.peerDependencies['js-superagent']);
 assert.equal(p.devDependencies['js-superagent'],'0.14.0-alpha.1');
 assert.equal(lock.packages['node_modules/js-superagent'].version,p.devDependencies['js-superagent']);
