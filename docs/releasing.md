@@ -59,3 +59,14 @@ Runtime management must also be tested against the consuming project’s exact s
 ### 0.2.0-alpha.0
 
 Published through [GitHub trusted publishing](https://github.com/imjszhang/js-longrun/actions/runs/43711192927) from clean commit `24e49b08fed3c9f552c20cfd93654b9df9ed93d9`. The annotated tag and [prerelease](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.0) retain the exact workflow archive and manifest. Registry integrity, signatures and provenance passed; provenance identifies this commit and publish.yml. At publication, alpha pointed to this version and historical latest remained 0.1.0-alpha.2. A fresh registry consumer with js-superagent 0.15.0-alpha.11 passed CLI, read-only inspection and offline settlement; an isolated real launchd fallback smoke also passed.
+
+
+### 0.2.0-alpha.6
+
+Published on 2026-11-29 through [OIDC run 46270382968](https://github.com/imjszhang/js-longrun/actions/runs/46270382968), attempt 1, from clean main commit `bd90cd51d5cf3de5f3b81b4a4d261140137e6b8d`. The annotated tag and [prerelease](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.6) retain that run's exact archive and preparation manifest. The manifest's `published: false` records the preparation stage; the successful workflow and subsequent registry checks establish publication.
+
+[PR CI 46270102589](https://github.com/imjszhang/js-longrun/actions/runs/46270102589) passed **213/213 tests with no skips** in each Ubuntu/macOS × Node 22.13/24 job, including exact registry SDK `0.16.0-alpha.0` integration and clean-package checks. The OIDC preparation repeated **213/213, no skips**. Registry and workflow archive bytes match the previously tested longrun candidate: SHA-256 `5f478be5e1bd7bbc4cf46bc13e961c9b2238815a1d396baaacc5415b447b6f8e`; SHA-512 integrity `sha512-vkCsfFPANOtGssScxAtO9XinBLTtVWcjhKObGMdid562J9/WJjuuHfkVbGc8XtEA4UsRP5J3bmBNx0PmcwqItA==`.
+
+An isolated registry consumer verified npm signatures and signed provenance against the exact workflow/source, installed the exact SDK `0.16.0-alpha.0` as longrun's single peer, and passed public API/CLI checks without production state. At verification, `alpha` pointed to `0.2.0-alpha.6` and historical `latest` remained `0.1.0-alpha.2`. The earlier offline SDK hash above is retained as historical evidence; the final published SDK archive SHA-256 is `95fbd5bf9373e460ae05b494dbd6022bdd4170e213c470f3bf3286c8cb680641`, from SDK [run 46268054821](https://github.com/imjszhang/js-superagent/actions/runs/46268054821), source `3b7a42a8260cd5a95b4609ac73ac8834d6f785a4`.
+
+This publication adds peer/layout compatibility and observer coverage. It does not alter task intervals, initialize a deployed service, replay requests or prove real channel delivery. The release tag stays on the publication source; this documentation update is a later commit.
