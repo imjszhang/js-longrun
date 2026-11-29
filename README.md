@@ -2,7 +2,7 @@
 
 Persistent, bounded rounds of work for a long-term project goal. js-longrun decides when a task may run, freezes its inputs, submits work to js-superagent, verifies review evidence and applies results to the owning project.
 
-**Candidate version: `0.2.0-alpha.7`.** This version adds the `0.17` SDK peer range while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Package preparation and registry publication are tracked separately in the [release guide](docs/releasing.md).
+**Published alpha: [`0.2.0-alpha.7`](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.7).** This version adds the `0.17` SDK peer range while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Registry integrity, signed provenance and a clean consumer with `js-superagent@0.17.0-alpha.0` passed verification; see the [publication record](docs/releasing.md#020-alpha7).
 
 ## Responsibilities
 
@@ -23,7 +23,7 @@ npm run check
 npm pack
 
 # In the consuming project, install the published versions:
-npm install --save-exact js-longrun@0.2.0-alpha.1 js-superagent@0.15.0-alpha.16
+npm install --save-exact js-longrun@0.2.0-alpha.7 js-superagent@0.17.0-alpha.0
 ```
 
 The package's scripts are authoritative for release checks. Runtime consumers do not need to compile the package. Install optional channel dependencies in the consuming project if its js-superagent deployment needs them, such as the Feishu SDK.

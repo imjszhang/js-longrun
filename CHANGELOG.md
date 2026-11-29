@@ -1,10 +1,10 @@
 # Changelog
 
-## 0.2.0-alpha.7 — 2026-11-30 (candidate)
+## 0.2.0-alpha.7 — 2026-11-30 (published alpha)
 
 - Accept the js-superagent `^0.17.0-alpha.0` peer range and verify its schema 17 public observer after phased managed-job configuration.
 - Execution, command and background budgets stay inside the SDK. No scheduler, task cadence, service tick, reconciliation, review or settlement implementation changes.
-- Exact candidate compatibility, publication and deployment are separate checks; the locked older development baseline is unchanged.
+- Published through GitHub trusted publishing; exact archive, signed provenance, release assets and clean-consumer compatibility with SDK `0.17.0-alpha.0` passed verification. Deployment remains a separate check; the locked older development baseline is unchanged. See the [publication record](docs/releasing.md#020-alpha7).
 
 ## 0.2.0-alpha.6 — 2026-11-29
 
