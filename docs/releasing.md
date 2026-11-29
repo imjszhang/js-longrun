@@ -1,6 +1,8 @@
-# Release preparation
+# Release preparation and publication
 
-This checkout prepares `0.2.0-alpha.7` for the `alpha` tag; preparation does not publish the package. The package is MIT licensed and requires Node 22.13+. Legacy task contracts support `js-superagent@^0.14.0-alpha.1`; the material contract additionally supports `^0.15.0-alpha.0` and requires version-1 material capabilities with schema 15. The optional host-facts protocol requires a version-1 host capability, available in `js-superagent@0.15.0-alpha.16`. Watcher sessions additionally require the public v1 project observer introduced in `js-superagent@0.15.0-alpha.21`; older peers remain usable for offline task commands but fail explicitly at watcher startup. Version 0.2.0-alpha.7 adds the ^0.17.0-alpha.0 peer range without changing task schedules or runtime code. Its observer integration also checks state schema 17 after public phased-job configuration; read-only reconciliation remains independent of routing and must not invoke a model. This is an early release, not a stable compatibility promise.
+**Current status:** `0.2.0-alpha.7` is published under `alpha`; historical `latest` remains `0.1.0-alpha.2`. The [publication record](#020-alpha7) identifies the exact source, successful workflow, verified registry package and retained release assets. Preparation commands below do not publish or change an installed service.
+
+The package is MIT licensed and requires Node 22.13+. Legacy task contracts support `js-superagent@^0.14.0-alpha.1`; the material contract additionally supports `^0.15.0-alpha.0` and requires version-1 material capabilities with schema 15. The optional host-facts protocol requires a version-1 host capability, available in `js-superagent@0.15.0-alpha.16`. Watcher sessions additionally require the public v1 project observer introduced in `js-superagent@0.15.0-alpha.21`; older peers remain usable for offline task commands but fail explicitly at watcher startup. Version 0.2.0-alpha.7 adds the ^0.17.0-alpha.0 peer range without changing task schedules or runtime code. Its observer integration also checks state schema 17 after public phased-job configuration; read-only reconciliation remains independent of routing and must not invoke a model. This is an early release, not a stable compatibility promise.
 
 From a clean checkout:
 
@@ -11,24 +13,24 @@ npm run release:prepare
 
 This validates metadata and lock consistency, runs unit/integration/CLI tests, checks a tarball in a fresh consumer, and creates `release/js-longrun-0.2.0-alpha.7.tgz` and `release/manifest.json`. The manifest records SHA-512 integrity, source commit and dirty status. Commit and push changes, then regenerate the final candidate and require `sourceDirty: false`. CI checks minimum Node 22.13 and Node 24. No preparation command publishes anything.
 
-The locked development dependency remains the published 0.14.0-alpha.1 compatibility baseline. Also run the new-contract matrix against the reviewed 0.17 SDK candidate (prefer its unpacked package entrypoint in a temporary consumer):
+The locked development dependency remains the published 0.14.0-alpha.1 compatibility baseline. Also run the new-contract matrix against the exact published 0.17.0-alpha.0 SDK entrypoint installed in a temporary consumer:
 
 ```sh
-JS_LONGRUN_MATERIAL_SDK=/absolute/path/to/candidate/src/index.mjs \
+JS_LONGRUN_MATERIAL_SDK=/absolute/consumer/node_modules/js-superagent/src/index.mjs \
   node --test test/material-sdk-integration.test.mjs
 ```
 
 The fixture creates its own temporary `JS_SUPERAGENT_HOME`. It exercises frozen input despite later source edits, initial copy, same-contract workspace generation change, denied superagent artifact application, and longrun-only settlement with duplicate collection. The normal suite verifies rejection before round/budget mutation on unsupported hosts, unknown-submit ownership, missing evidence, out-of-scope outputs, review evidence and recoverable settlement. The candidate test skips when no SDK entrypoint is specified; a release must run it explicitly and record the exact tested package.
 
-For the host-context matrix, set `JS_LONGRUN_CONTEXT_SDK=/absolute/path/to/candidate/src/index.mjs` and run the same integration test. This additionally requires host facts capabilities version 1 and verifies the immutable submission reference, active-task reconciliation and applied outcome bound to the correct domain and assignment while retaining the material restrictions. The default suite continues testing the published older peer and its explicit unavailable diagnostic. All fixtures use temporary state and fictional tasks; no real account, card or production ledger is needed for these checks.
+For the host-context matrix, set `JS_LONGRUN_CONTEXT_SDK=/absolute/consumer/node_modules/js-superagent/src/index.mjs` and run the same integration test. This additionally requires host facts capabilities version 1 and verifies the immutable submission reference, active-task reconciliation and applied outcome bound to the correct domain and assignment while retaining the material restrictions. The default suite continues testing the published older peer and its explicit unavailable diagnostic. All fixtures use temporary state and fictional tasks; no real account, card or production ledger is needed for these checks.
 
-## 0.2.0-alpha.7 phased-budget peer candidate
+## 0.2.0-alpha.7 historical candidate checks
 
-The candidate adds js-superagent `^0.17.0-alpha.0` to the peer range. The SDK owns execution budgets and schema 17; longrun changes no scheduler, task interval, reconciliation frequency or settlement logic. The locked older development baseline remains unchanged. The observer matrix configures new managed-job settings through the SDK public API and verifies observation at schema 17 without initializing idle writers.
+The candidate added js-superagent `^0.17.0-alpha.0` to the peer range. The SDK owns execution budgets and schema 17; longrun changes no scheduler, task interval, reconciliation frequency or settlement logic. The locked older development baseline remains unchanged. The observer matrix configures new managed-job settings through the SDK public API and verifies observation at schema 17 without initializing idle writers.
 
-Use the reviewed 0.17.0-alpha.0 entrypoint for both `JS_LONGRUN_CONTEXT_SDK` and `JS_LONGRUN_OBSERVER_SDK`, run `npm run check` and package checks, then record exact archive identity. Candidate verification, trusted publication and a consuming project's upgrade are separate stages. No publication or deployed success is claimed by this section. Existing 0.2.0-alpha.6 records below describe the prior release.
+These checks used the reviewed 0.17.0-alpha.0 entrypoint for both `JS_LONGRUN_CONTEXT_SDK` and `JS_LONGRUN_OBSERVER_SDK`, followed by `npm run check` and package checks. This subsection retains the local candidate evidence; the [publication record](#020-alpha7) below documents the later successful release. A consuming project's upgrade remains a separate stage.
 
-The 2026-11-30 source-candidate checks on Node 24.22.1 and minimum Node 22.13.0 each passed 213/213 tests with both SDK integration variables set to the 0.17.0-alpha.0 worktree and no skips. The unchanged development baseline passed 211 tests on each Node version with the two opt-in candidate integrations skipped. The Node 24 clean-consumer package smoke also passed. These are local source checks; final clean archive identities and trusted publication are still separate.
+The 2026-11-30 source-candidate checks on Node 24.22.1 and minimum Node 22.13.0 each passed 213/213 tests with both SDK integration variables set to the 0.17.0-alpha.0 worktree and no skips. The unchanged development baseline passed 211 tests on each Node version with the two opt-in candidate integrations skipped. The Node 24 clean-consumer package smoke also passed. These are local source checks, retained separately from the final archive and publication evidence.
 
 ## 0.2.0-alpha.6 offline compatibility
 
@@ -78,3 +80,13 @@ Published on 2026-11-29 through [OIDC run 46270382968](https://github.com/imjszh
 An isolated registry consumer verified npm signatures and signed provenance against the exact workflow/source, installed the exact SDK `0.16.0-alpha.0` as longrun's single peer, and passed public API/CLI checks without production state. At verification, `alpha` pointed to `0.2.0-alpha.6` and historical `latest` remained `0.1.0-alpha.2`. The earlier offline SDK hash above is retained as historical evidence; the final published SDK archive SHA-256 is `95fbd5bf9373e460ae05b494dbd6022bdd4170e213c470f3bf3286c8cb680641`, from SDK [run 46268054821](https://github.com/imjszhang/js-superagent/actions/runs/46268054821), source `3b7a42a8260cd5a95b4609ac73ac8834d6f785a4`.
 
 This publication adds peer/layout compatibility and observer coverage. It does not alter task intervals, initialize a deployed service, replay requests or prove real channel delivery. The release tag stays on the publication source; this documentation update is a later commit.
+
+### 0.2.0-alpha.7
+
+Published on 2026-11-29 UTC (2026-11-30 in Asia/Shanghai) through [OIDC run 46290039559](https://github.com/imjszhang/js-longrun/actions/runs/46290039559), attempt 1, from clean main commit `f2c4b898cb0e6928d7e5c6402a135df82196749c`, merged by [PR #9](https://github.com/imjszhang/js-longrun/pull/9). [Main CI 46290000789](https://github.com/imjszhang/js-longrun/actions/runs/46290000789) passed **213/213 tests with no failures or skips** in each Ubuntu/macOS × Node 22.13.0/24 job, including integration against exact registry SDK `0.17.0-alpha.0`. The publication preparation repeated **213/213, no skips**.
+
+The official workflow artifact, previously tested local archive, npm registry archive and [GitHub prerelease](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.7) archive are byte-identical: SHA-256 `6fd355c27a9371abcc26f2626c52ef525055f897f711e9e8cd9cb6135c6200cf`; SHA-512 integrity `sha512-y7/TwlTzSc8owvjzuB08JuuoiRaPu52545UU/3EPWGGFPgrq2Ryh/D/14JtJoAx7U23BmS/PkRfyZMpzLYc3Iw==`. The release's original `manifest.json` has SHA-256 `991d38b30a4b83768c0e80a05c522415c602e3a328ddf5937624f9ca7a8d7190`, records that exact source and `sourceDirty: false`, and retains the preparation-stage `published: false`. The annotated tag `v0.2.0-alpha.7` resolves to the publication source; both release assets were downloaded and checked against the original workflow artifact.
+
+An isolated official-registry consumer passed `npm audit signatures --json --include-attestations`. Cryptographically verified provenance binds the package digest to the exact source commit and publish run above. It installed SDK `0.17.0-alpha.0` as longrun's single peer, passed public API/observer/CLI smoke checks, rejected a missing state directory and created no runtime state. At verification, `alpha` pointed to `0.2.0-alpha.7`; historical `latest` remained `0.1.0-alpha.2`.
+
+This release adds the SDK peer range and schema 17 observer coverage. Task cadence, service tick and reconciliation frequency remain unchanged. Package verification does not establish a consuming project's deployment or real channel delivery. This documentation commit follows publication and does not move the release tag or replace its assets.
