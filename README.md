@@ -59,7 +59,7 @@ Task cadence supports integer minutes starting at **5 minutes**. Set `trigger.mi
 
 Save this as `longrun.config.json` before creating tasks. Task roots are project-relative; changing a populated root is not a migration. Old runs keep their original paths and hashes.
 
-On macOS, install one project-wide watcher and one hourly fallback timer:
+On macOS, install one project-wide watcher and one hourly business tick:
 
 ```sh
 npx --no-install js-longrun service install --interval-seconds 3600 --open-rounds true
@@ -67,6 +67,8 @@ npx --no-install js-longrun service start
 npx --no-install js-longrun service health
 npx --no-install js-longrun service stop
 ```
+
+The watcher reconciles every 30 seconds even if native file events are lost. `--reconcile-interval-seconds` configures that safety interval independently of `--interval-seconds`; a project using a 1800-second business tick keeps its 30-minute collection cadence. Watcher reads require the public read-only `js-superagent` observer capability, and never fall back to repeatedly initializing an older SDK.
 
 For five-minute tasks, set `--interval-seconds 300` during service installation. The task's interval determines its due time, and the service interval determines how often eligibility is checked. Weekly quotas still apply; `weeklyRuns` defaults to 4 and has a maximum of 1000.
 
@@ -100,7 +102,7 @@ npx --no-install js-longrun tick                   # collect/check only
 LONGRUN_OPEN_ROUNDS=1 npx --no-install js-longrun tick # also open eligible rounds
 ```
 
-A project integrating custom task routes should schedule its own thin CLI wrapper instead, so those routes are registered for both `watch` and `tick`. Use one production watcher and one fallback timer for the project. Hosts can use the watcher’s `routes.onStart` hook to repair derived views after restart; repair failures retry without blocking result collection. This package does not install a scheduler or send a message merely by being installed.
+A project integrating custom task routes should schedule its own thin CLI wrapper instead, so those routes are registered for both `watch` and `tick`. Use one production watcher and one business tick for the project. Hosts can use the watcher’s `routes.onStart` hook to repair derived views after restart; repair failures retry without blocking result collection. This package does not install a scheduler or send a message merely by being installed.
 
 ## Review and settle
 

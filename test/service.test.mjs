@@ -57,7 +57,8 @@ function harness(options) {
     const owner = { schemaVersion: 1, ...current, projectRoot: manager.layout.projectRoot, runtimeDir: manager.layout.runtimeDir,
       kind, runId: `run-${pid}`, at: new Date(time).toISOString() };
     writeRuntimeJSON(kind === 'watch' ? manager.layout.ownerPath : manager.layout.tickOwnerPath, owner);
-    writeRuntimeJSON(kind === 'watch' ? manager.layout.watchPath : manager.layout.tickPath, { ...owner, phase, heartbeatAt: new Date(time).toISOString(), sequence: 1, startedAt: new Date(time).toISOString(), lastCheckAt: new Date(time).toISOString() });
+    writeRuntimeJSON(kind === 'watch' ? manager.layout.watchPath : manager.layout.tickPath, { ...owner, phase, heartbeatAt: new Date(time).toISOString(), sequence: 1, startedAt: new Date(time).toISOString(), lastCheckAt: new Date(time).toISOString(), reconciliationVersion: 1, reconcileIntervalMs: (options.reconcileIntervalSeconds ?? 30) * 1000,
+      lastSuccessfulReconcileAt: new Date(time).toISOString(), reconcileStatus: 'complete', projectionStatus: 'complete' });
     return owner;
   }
   return { manager, jobs, alive, calls, signals, receipt, dependencies, scope, setOnLaunch(fn) { onLaunch = fn; }, setOnSleep(fn) { onSleep = fn; }, advance(ms) { time += ms; } };
@@ -328,4 +329,95 @@ test('process exit releases watcher singleton so a new process can recover witho
   child.kill('SIGKILL'); await once(child, 'exit');
   const next = await runManagedWatcher({ ...options, start: ({ onReady }) => { onReady(); return { ready: Promise.resolve(), close: async () => {} }; } });
   await next.close();
+});
+
+test('reconciliation policy is stored independently of the business tick', async t => {
+  const options = { ...fixture(t), intervalSeconds: 1800, reconcileIntervalSeconds: 12 }, h = harness(options);
+  await h.manager.install(); h.setOnSleep(() => h.receipt('watch')); await h.manager.start();
+  const manifest = readRuntimeJSON(h.manager.layout.manifestPath), health = await h.manager.health();
+  assert.equal(manifest.intervalSeconds, 1800); assert.equal(manifest.reconcileIntervalSeconds, 12);
+  assert.equal(health.observation.reconcileIntervalMs, 12000); assert.equal(health.observation.freshnessMs, 36000);
+  assert.equal(health.healthy, true);
+  assert.match(fs.readFileSync(h.manager.status().plistPaths.tick, 'utf8'), /<key>StartInterval<\/key><integer>1800/);
+});
+
+test('fresh heartbeat cannot conceal delayed reconciliation and its 90-second threshold is not the 300-second check budget', async t => {
+  const h = harness(fixture(t)); await h.manager.install(); h.setOnSleep(() => h.receipt('watch')); await h.manager.start();
+  const original = readRuntimeJSON(h.manager.layout.watchPath);
+  h.advance(90000);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...original, heartbeatAt: h.manager.status().observedAt, checkStartedAt: original.startedAt });
+  assert.equal((await h.manager.health()).observation.state, 'fresh');
+  h.advance(1);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...original, heartbeatAt: h.manager.status().observedAt, checkStartedAt: original.startedAt });
+  const delayed = await h.manager.health();
+  assert.equal(delayed.healthy, false); assert.equal(delayed.observation.state, 'stale'); assert.equal(delayed.observation.checking, true);
+  assert.ok(delayed.reasons.includes('watch-reconcile-stale-or-unobserved'));
+  assert.ok(!delayed.reasons.includes('watch-heartbeat-stale-or-unobserved'));
+  assert.ok(!delayed.reasons.includes('watch-check-overdue'));
+  h.advance(210000);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...original, heartbeatAt: h.manager.status().observedAt, checkStartedAt: original.startedAt });
+  assert.ok((await h.manager.health()).reasons.includes('watch-check-overdue'));
+});
+
+test('health distinguishes partial observation, projection failure and legacy unobserved policy', async t => {
+  const h = harness(fixture(t)); await h.manager.install(); h.setOnSleep(() => h.receipt('watch')); await h.manager.start();
+  const original = readRuntimeJSON(h.manager.layout.watchPath);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...original, reconcileStatus: 'partial' });
+  const partial = await h.manager.health(); assert.equal(partial.observation.state, 'partial'); assert.equal(partial.healthy, false);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...original, projectionStatus: 'partial', projectionError: { code: 'HOST_CONTEXT_SYNC_PENDING' } });
+  const projection = await h.manager.health(); assert.equal(projection.observation.state, 'fresh'); assert.equal(projection.projection.state, 'partial');
+  assert.ok(projection.reasons.includes('watch-projection-incomplete')); assert.equal(projection.healthy, false);
+  const legacy = { ...original }; delete legacy.reconciliationVersion;
+  writeRuntimeJSON(h.manager.layout.watchPath, legacy);
+  assert.equal((await h.manager.health()).observation.state, 'unobserved');
+});
+
+test('managed runtime records progress and projection separately from complete observation', async t => {
+  const options = fixture(t); let callbacks;
+  const watcher = await runManagedWatcher({ ...options, reconcileIntervalMs: 12000, start: input => {
+    callbacks = input; assert.equal(input.reconcileIntervalMs, 12000); return { ready: Promise.resolve(), close: async () => {} };
+  } });
+  callbacks.onActivity({ kind: 'checking', reasons: ['sdk', 'periodic'] });
+  callbacks.onActivity({ kind: 'collected' }); callbacks.onActivity({ kind: 'observation', complete: false });
+  callbacks.onActivity({ kind: 'reconcile', ok: false, complete: false });
+  let record = readRuntimeJSON(watcher.layout.watchPath);
+  assert.equal(record.settlements, 1); assert.equal(record.lastSuccessfulReconcileAt, null); assert.equal(record.reconcileStatus, 'partial');
+  callbacks.onActivity({ kind: 'checking', reasons: ['retry'] });
+  callbacks.onActivity({ kind: 'observation', complete: true });
+  callbacks.onActivity({ kind: 'error', scope: 'projection', code: 'HOST_CONTEXT_SYNC_PENDING' });
+  callbacks.onActivity({ kind: 'projection', complete: false });
+  callbacks.onActivity({ kind: 'reconcile', ok: false, complete: true });
+  record = readRuntimeJSON(watcher.layout.watchPath);
+  assert.ok(record.lastSuccessfulReconcileAt); assert.equal(record.projectionStatus, 'partial'); assert.equal(record.reconcileError, null);
+  assert.equal(record.projectionError.code, 'HOST_CONTEXT_SYNC_PENDING'); assert.deepEqual(record.lastTriggerSources, ['retry']);
+  assert.equal(record.checkStartedAt, null);
+  await watcher.close();
+});
+
+test('a successful safety read preserves source failure independently of reconciliation and projection health', async t => {
+  const options = fixture(t); let callbacks;
+  const watcher = await runManagedWatcher({ ...options, start: input => {
+    callbacks = input; return { ready: Promise.resolve(), close: async () => {} };
+  } });
+  callbacks.onActivity({ kind: 'error', scope: 'source', code: 'WATCH_FAILED' });
+  callbacks.onActivity({ kind: 'checking', reasons: ['periodic'] });
+  callbacks.onActivity({ kind: 'observation', complete: true });
+  callbacks.onActivity({ kind: 'projection', complete: true });
+  callbacks.onActivity({ kind: 'reconcile', complete: true, ok: true });
+  const record = readRuntimeJSON(watcher.layout.watchPath);
+  assert.equal(record.sourceError.code, 'WATCH_FAILED');
+  assert.equal(record.reconcileError, null); assert.equal(record.projectionError, null); assert.equal(record.lastError, null);
+  assert.ok(record.lastSuccessfulReconcileAt);
+  await watcher.close();
+  const replacement = await runManagedWatcher({ ...options, start: () => ({ ready: Promise.resolve(), close: async () => {} }) });
+  assert.equal(readRuntimeJSON(replacement.layout.watchPath).sourceError, null);
+  await replacement.close();
+
+  const h = harness(fixture(t)); await h.manager.install(); h.setOnSleep(() => h.receipt('watch')); await h.manager.start();
+  const healthy = readRuntimeJSON(h.manager.layout.watchPath);
+  writeRuntimeJSON(h.manager.layout.watchPath, { ...healthy, sourceError: record.sourceError, lastError: null });
+  const report = await h.manager.health();
+  assert.equal(report.observation.state, 'fresh'); assert.equal(report.projection.state, 'complete');
+  assert.equal(report.source.state, 'failed'); assert.equal(report.source.error.code, 'WATCH_FAILED');
+  assert.equal(report.healthy, false); assert.ok(report.reasons.includes('watch-source-failed'));
 });

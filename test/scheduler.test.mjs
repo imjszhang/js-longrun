@@ -194,10 +194,10 @@ test('successful startup repair runs once per watcher and settlement follow-up r
   assert.equal(followups, 2);
 });
 
-test('real task-state file change wakes a dormant registered task', async t => {
+test('real task-state writes reconcile through directory events or bounded safety checks', async t => {
   const f = fixture(t);
   f.add('local-report', { control: 'enabled', running: null });
-  const watcher = startProjectWatcher({ root: f.root, client: f.client, routes: f.routes, debounceMs: 1,
+  const watcher = startProjectWatcher({ root: f.root, client: f.client, routes: f.routes, debounceMs: 1, reconcileIntervalMs: 50,
     onError: error => f.errors.push(error), retryMs: 15 });
   t.after(() => watcher.close()); await watcher.ready;
   f.states.set('local-report', { control: 'enabled', running: { ticketId: 'file-ticket', runId: 'R0001' } });
@@ -209,7 +209,7 @@ test('real task-state file change wakes a dormant registered task', async t => {
   f.states.set('local-report', { control: 'enabled', running: { ticketId: 'later-ticket', runId: 'R0002' } });
   f.tickets.set('later-ticket', { status: 'completed' });
   fs.writeFileSync(path.join(f.root, 'research/longrun/local-report/state.json'), '{"changed":true}');
-  await until(() => f.calls.length === 2, 'later native event was lost after registration catch-up');
+  await until(() => f.calls.length === 2, 'later file change was not reconciled after registration catch-up');
   assert.deepEqual(f.errors, []);
 });
 
@@ -228,7 +228,7 @@ test('a trailing state event during collection is not lost', async t => {
 });
 
 
-test('one registration catch-up closes native arming gap without periodic polling', async t => {
+test('registration catch-up closes the arming gap without high-frequency polling before the safety deadline', async t => {
   const f = fixture(t); let reads = 0;
   f.add('report', { control: 'enabled', running: null });
   const load = f.routes.load;
@@ -297,4 +297,111 @@ test('unchanged public status still reconciles after assignment or domain replac
   f.tickets.get('same-ticket').domainId = 'domain-two'; f.sdkEvent();
   await until(() => f.calls.length === 3);
   await watcher.close();
+});
+
+test('custom reconciliation covers idle and multiple failed targets when every event is lost', async t => {
+  const f = fixture(t), activities = [], terminal = new Map([['one', 'running'], ['two', 'running']]);
+  f.add('reports', { running: null });
+  f.routes.reconcile = async ({ reasons, state }) => {
+    assert.equal(state.running, null);
+    for (const [id, status] of terminal) if (status !== 'running') { f.calls.push(id); terminal.delete(id); }
+    return { action: 'unchanged' };
+  };
+  f.routes.collect = () => assert.fail('custom hook replaces generic collection');
+  const watcher = f.start({ reconcileIntervalMs: 20, onActivity: value => activities.push(value) });
+  await watcher.ready;
+  terminal.set('two', 'completed'); terminal.set('one', 'failed');
+  await until(() => f.calls.length === 2);
+  assert.deepEqual(f.calls.sort(), ['one', 'two']);
+  assert.ok(activities.some(row => row.kind === 'checking' && row.reasons.includes('periodic')));
+  await watcher.close(); const count = activities.length;
+  f.sdkEvent(); await delay(45); assert.equal(activities.length, count);
+});
+
+test('partial committed progress survives diagnostics and runs its follow-up before a successful retry', async t => {
+  const f = fixture(t), activities = [], followups = []; let attempts = 0;
+  f.add('reports', { running: null });
+  f.routes.reconcile = async () => ++attempts === 1
+    ? { action: 'collected', complete: false, diagnostics: [{ code: 'ONE_TARGET_UNAVAILABLE', retryable: true }], record: { runId: 'saved' } }
+    : { action: 'unchanged', complete: true };
+  f.routes.afterCollect = async ({ result }) => followups.push(result.record.runId);
+  const watcher = f.start({ onActivity: value => activities.push(value) }); await watcher.ready;
+  assert.deepEqual(followups, ['saved']); assert.equal(f.results[0].action, 'collected');
+  assert.equal(activities.find(row => row.kind === 'observation').complete, false);
+  assert.equal(f.errors[0].error.code, 'ONE_TARGET_UNAVAILABLE');
+  await until(() => attempts === 2);
+  assert.deepEqual(followups, ['saved']);
+  assert.ok(activities.some(row => row.kind === 'observation' && row.complete));
+});
+
+test('bounded continuation is not an error and yields without overlapping or losing follow-ups', async t => {
+  const f = fixture(t), seen = [], followups = []; let running = 0, maximum = 0, calls = 0, otherTurn = false;
+  f.add('pages', { running: null });
+  f.routes.reconcile = async ({ reasons }) => {
+    running++; maximum = Math.max(maximum, running); calls++; seen.push(reasons);
+    if (calls === 2) assert.equal(otherTurn, true, 'continuation must yield to the event loop');
+    running--;
+    return { action: calls < 3 ? 'collected' : 'unchanged', complete: calls >= 3, diagnostics: [] };
+  };
+  f.routes.afterCollect = async () => followups.push('done');
+  const watcher = f.start({ debounceMs: 5 });
+  setTimeout(() => { otherTurn = true; }, 0);
+  await watcher.ready; await until(() => calls >= 3);
+  assert.equal(maximum, 1); assert.deepEqual(f.errors, []); assert.equal(followups.length, 2);
+  assert.ok(seen[1].includes('continuation'));
+});
+
+test('periodic deadline is not deferred by an in-flight event burst and close drains it', async t => {
+  const f = fixture(t), activity = []; let unblock, count = 0, active = 0, maxActive = 0;
+  f.add('reports', { running: null });
+  f.routes.reconcile = async () => {
+    count++; active++; maxActive = Math.max(maxActive, active);
+    if (count === 2) await new Promise(resolve => { unblock = resolve; });
+    active--; return { action: 'unchanged' };
+  };
+  const watcher = f.start({ reconcileIntervalMs: 25, onActivity: value => activity.push(value) }); await watcher.ready;
+  f.sdkEvent(); await until(() => unblock);
+  for (let n = 0; n < 100; n++) f.sdkEvent();
+  await delay(35);
+  assert.ok(activity.some(row => row.kind === 'wake' && row.source === 'periodic'));
+  assert.equal(count, 2);
+  assert.ok(activity.filter(row => row.kind === 'wake' && row.source === 'sdk').length <= 2, 'burst diagnostics must coalesce with work');
+  unblock(); await until(() => count === 3);
+  assert.equal(maxActive, 1);
+  await watcher.close(); const finished = count;
+  f.sdkEvent(); await delay(35); assert.equal(count, finished);
+});
+
+test('periodic checks preserve default frozen review and failed-recovery semantics', async t => {
+  const f = fixture(t);
+  f.add(HOST_TASK_ID, { running: { ticketId: 'review', lastStatus: 'waiting' }, review: { attentionId: `${HOST_TASK_ID}-attention` } });
+  f.add('recoverable', { running: { ticketId: 'failed' } }, 'failed');
+  const before = JSON.stringify([...f.states]);
+  const watcher = f.start({ reconcileIntervalMs: 15 }); await watcher.ready; await delay(50);
+  assert.deepEqual(f.calls, []); assert.equal(JSON.stringify([...f.states]), before);
+  f.tickets.set('failed', { status: 'completed' });
+  await until(() => f.calls.length === 1); assert.deepEqual(f.calls, ['recoverable']);
+});
+
+test('projection failure cannot erase a completed authoritative observation', async t => {
+  const f = fixture(t), activity = []; let attempts = 0;
+  f.add('reports', { running: null });
+  f.routes.reconcile = async () => ({ action: ++attempts === 1 ? 'collected' : 'unchanged' });
+  f.routes.afterCollect = async () => { throw new Error('projection temporarily unavailable'); };
+  const watcher = f.start({ onActivity: value => activity.push(value) }); await watcher.ready;
+  assert.equal(activity.find(row => row.kind === 'observation').complete, true);
+  assert.equal(activity.find(row => row.kind === 'projection').complete, false);
+  assert.equal(activity.find(row => row.kind === 'reconcile').ok, false);
+});
+
+test('a fatal observer identity error stops later routes and timers until the owner rebuilds', async t => {
+  const f = fixture(t); let calls = 0;
+  f.add('first', { running: null }); f.add('later', { running: null });
+  f.routes.reconcile = async ({ row }) => {
+    calls++; assert.equal(row.id, 'first');
+    throw Object.assign(new Error('global observer identity changed'), { code: 'WATCH_REOPEN_REQUIRED' });
+  };
+  const watcher = f.start({ reconcileIntervalMs: 10 }); await watcher.ready;
+  assert.equal(calls, 1); assert.equal(f.errors[0].error.code, 'WATCH_REOPEN_REQUIRED');
+  f.sdkEvent(); await delay(40); assert.equal(calls, 1);
 });

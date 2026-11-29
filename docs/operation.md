@@ -51,7 +51,7 @@ When review expires, new pending suggestions are deferred; re-review keeps prior
 
 The collector checks ticket binding, the allowed output paths, immutable review evidence, exact decisions and the current artifact baseline. It writes an `applying` settlement record with file hashes before application, then an applied receipt and run outcome. Recovery recognizes already-applied files; unrelated concurrent edits become conflicts instead of being overwritten.
 
-`watch` consumes durable-state invalidations, not user decisions. It reads the current ticket before collecting and retries transient collection/rebuild failures. Scheduled `tick` is the fallback for missed events, timeouts and opening due rounds. Both paths share the same control lock. A healthy watcher cannot prove delivery of a future Feishu submission; production end-to-end acceptance requires an actual authorized submission.
+`watch` consumes durable-state invalidations, not user decisions. It reads the current ticket before collecting and retries transient collection/rebuild failures. A separate 30-second bounded watcher reconciliation covers missed events; scheduled `tick` retains timeouts, due-round opening and host-defined historical discovery. Watcher reconciliation never opens a business round or changes the business tick cadence. Both paths share the same control lock. A healthy watcher cannot prove delivery of a future Feishu submission; production end-to-end acceptance requires an actual authorized submission.
 
 ## Offline trial
 

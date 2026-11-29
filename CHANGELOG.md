@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-alpha.5 — 2026-11-29
+
+- Add independent bounded watcher reconciliation (30 seconds by default), fair serial event/periodic/continuation handling and public capability negotiation. Preserve business tick cadence and default frozen-review/recovery behavior.
+- Add trusted `routes.reconcile` with partial diagnostics: retain committed progress and independent projection retries even when another target cannot be read.
+- Reuse the public existing-state Superagent observer; idle reads never initialize the execution runtime. Preview unchanged host facts without writes, retain protected writers for changes/commands and fail explicitly on unsupported peers or replaced identities.
+- Separate process heartbeat, complete observation freshness and projection health. Persist watcher policy and trigger sources; retain the existing five-minute in-flight check diagnostic and managed fatal-observer restart path.
+
 ## 0.2.0-alpha.4 — 2026-11-28
 
 - Support `minIntervalMinutes` and `intervalMinutes` for task cadence, with a five-minute minimum and exclusive hour/minute units. Keep existing integer-hour definitions and frozen runs compatible.

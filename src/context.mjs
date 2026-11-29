@@ -1,3 +1,4 @@
+import { isFatalObservationError } from './watch-policy.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -110,7 +111,7 @@ export async function syncTaskFacts({ root, id, client, readFacts = readTaskFact
       else published++;
     }
     return { status: unresolved || stale ? 'partial' : 'synced', published, unresolved, stale, observedAt };
-  } catch { return { status: 'pending', reason: 'host-facts-sync-failed' }; }
+  } catch (error) { if (isFatalObservationError(error)) throw error; return { status: 'pending', reason: 'host-facts-sync-failed' }; }
 }
 
 /** All registered tasks, including idle ones. Host routes keep legacy business in its owner. */
@@ -119,10 +120,10 @@ export async function syncProjectFacts({ root, client, routes = {}, rows, ids } 
   if (!client?.hostFactsCapabilities || !client?.publishHostFacts) return { status: 'unavailable', reason: 'host-facts-unsupported' };
   try {
     if ((await client.hostFactsCapabilities())?.version !== 1) return { status: 'unavailable', reason: 'host-facts-unsupported' };
-  } catch { return { status: 'pending', reason: 'host-facts-sync-failed' }; }
+  } catch (error) { if (isFatalObservationError(error)) throw error; return { status: 'pending', reason: 'host-facts-sync-failed' }; }
   let entries, listError = false;
   try { entries = rows ?? (routes.list ?? listTasks)(root); }
-  catch { entries = []; listError = true; }
+  catch (error) { if (isFatalObservationError(error)) throw error; entries = []; listError = true; }
   const tasks = [];
   for (const row of entries.filter(row => !ids || ids.includes(row.id))) {
     tasks.push({ taskId: row.id, ...await syncTaskFacts({ root, id: row.id, client,
@@ -147,7 +148,7 @@ export async function syncProjectFacts({ root, client, routes = {}, rows, ids } 
       taskIds: taskIds.slice(0, 100), taskCount: taskIds.length }));
     if (receipt?.status === 'unavailable') return { status: 'unavailable', reason: 'host-facts-unsupported', tasks };
     if (!['stored', 'unchanged'].includes(receipt?.status)) return { status: 'partial', reason: 'inventory-not-current', tasks };
-  } catch { return { status: 'pending', reason: 'host-facts-sync-failed', tasks }; }
+  } catch (error) { if (isFatalObservationError(error)) throw error; return { status: 'pending', reason: 'host-facts-sync-failed', tasks }; }
   if (listError) return { status: 'pending', reason: 'task-list-unavailable', tasks };
   return { status: taskStatus(), tasks };
 }

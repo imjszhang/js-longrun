@@ -123,7 +123,7 @@ test('host service commands retain the registered business entrypoint without op
   assert.deepEqual(calls, [{ installed: false }]);
 });
 
-test('fatal observer error during startup closes the acquired watcher and client once', async t => {
+for (const code of ['WATCH_FAILED', 'WATCH_REOPEN_REQUIRED', 'OBSERVER_CLOSED']) test(`fatal ${code} during startup closes the acquired watcher and client once`, async t => {
   const { root } = fixture(t), outputs = [];
   let collectorCloses = 0, observerCloses = 0;
   const beforeExit = process.exitCode;
@@ -132,7 +132,7 @@ test('fatal observer error during startup closes the acquired watcher and client
     dependencies: {
       watchServiceClient() { return { close: async () => { observerCloses++; } }; },
       startProjectWatcher({ onError }) {
-        onError(Object.assign(new Error('synthetic fatal startup'), { code: 'WATCH_FAILED' }));
+        onError(Object.assign(new Error('synthetic fatal startup'), { code }));
         return { ready: Promise.resolve(), close: async () => { collectorCloses++; } };
       },
       async runManagedWatcher({ start }) { return start({ onReady() {}, onActivity() {}, onError() {} }); },
@@ -140,4 +140,16 @@ test('fatal observer error during startup closes the acquired watcher and client
   });
   assert.equal(collectorCloses, 1); assert.equal(observerCloses, 1);
   assert.deepEqual(outputs, []); assert.equal(process.exitCode, 1);
+});
+
+test('CLI persists reconciliation seconds separately and rejects watch interval errors before opening clients', async t => {
+  const { root } = fixture(t); let installed;
+  await handleGenericCommand({ root, ...parseArguments(['service', 'install', '--interval-seconds', '1800', '--reconcile-interval-seconds', '30'], root), print() {},
+    dependencies: { createLongrunServiceManager(options) { installed = options; return { install: async () => ({ installed: true }) }; } } });
+  assert.equal(installed.intervalSeconds, 1800); assert.equal(installed.reconcileIntervalSeconds, 30);
+  for (const value of ['0', '-1', 'NaN', '1.5']) await assert.rejects(handleGenericCommand({
+    ...parseArguments(['watch', '--reconcile-interval-seconds', value], root),
+    dependencies: { watchServiceClient() { assert.fail('invalid options must not open a client'); }, runManagedWatcher() { assert.fail('invalid options must not acquire ownership'); } },
+  }), /reconcileIntervalSeconds/);
+  await assert.rejects(handleGenericCommand({ ...parseArguments(['service', 'status', '--reconcile-interval-seconds', '30'], root) }), /only supported by service install/);
 });

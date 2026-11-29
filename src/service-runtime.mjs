@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { processIdentity, ownerState } from './process-identity.mjs';
 export { processIdentity, ownerState } from './process-identity.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { reconcileInterval, reconcileSeconds } from './watch-policy.mjs';
 
 // Native lock handles must survive suspended async frames until explicit release.
 const activeRuntimeConnections = new Set();
@@ -117,6 +118,7 @@ function assertStartIntent(layout) {
   if (manifest?.projectRoot !== layout.projectRoot || manifest.installId !== serviceId || manifest.intent !== 'running') {
     throw serviceError('LONGRUN_SERVICE_STOPPED', 'The installed service is stopped or no longer owns this entry');
   }
+  return manifest;
 }
 
 function clearOwner(file, runId) {
@@ -144,7 +146,7 @@ export function boundRuntimeLogs(layout, maxBytes = 5 * 1024 * 1024) {
 }
 
 /** Acquire singleton before the caller opens an SDK client or subscribes. */
-export async function runManagedWatcher({ projectRoot, runtimeHome, start, heartbeatMs = 5000 }) {
+export async function runManagedWatcher({ projectRoot, runtimeHome, start, heartbeatMs = 5000, reconcileIntervalMs }) {
   const layout = resolveRuntimeLayout({ projectRoot, runtimeHome });
   const release = acquireRuntimeLock(layout, 'watch');
   let owner, watcher, timer, closed = false, closing;
@@ -157,12 +159,37 @@ export async function runManagedWatcher({ projectRoot, runtimeHome, start, heart
   const onActivity = (event = {}) => {
     if (closed) return;
     snapshot.lastActivityAt = new Date().toISOString();
-    if (event.kind === 'checking') snapshot.checkStartedAt = snapshot.lastActivityAt;
-    if (event.kind === 'reconcile') snapshot.checkStartedAt = null;
+    if (event.kind === 'watch-policy') {
+      snapshot.reconciliationVersion = event.reconciliationVersion;
+      snapshot.reconcileIntervalMs = event.reconcileIntervalMs;
+    }
+    if (event.kind === 'wake') { snapshot.lastWakeAt = snapshot.lastActivityAt; snapshot.lastWakeSource = event.source; }
+    if (event.kind === 'checking') {
+      snapshot.checkStartedAt = snapshot.lastActivityAt;
+      snapshot.lastTriggerSources = (event.reasons ?? []).filter(value => typeof value === 'string').slice(0, 16);
+    }
+    if (event.kind === 'observation') {
+      snapshot.reconcileStatus = event.complete ? 'complete' : 'partial';
+      if (event.complete) { snapshot.lastSuccessfulReconcileAt = snapshot.lastActivityAt; snapshot.reconcileError = null; }
+    }
+    if (event.kind === 'projection') {
+      snapshot.projectionStatus = event.complete ? 'complete' : 'partial';
+      if (event.complete) { snapshot.lastSuccessfulProjectionAt = snapshot.lastActivityAt; snapshot.projectionError = null; }
+    }
+    if (event.kind === 'reconcile') {
+      snapshot.lastAttemptFinishedAt = snapshot.lastActivityAt;
+      const duration = Date.parse(snapshot.lastActivityAt) - Date.parse(snapshot.checkStartedAt);
+      snapshot.lastReconcileDurationMs = Number.isFinite(duration) ? Math.max(0, duration) : null;
+      snapshot.checkStartedAt = null;
+    }
     if (event.kind === 'reconcile' && event.ok === true) { snapshot.lastCheckAt = snapshot.lastActivityAt; snapshot.lastError = null; }
     if (event.kind === 'ready') snapshot.lastCheckAt = snapshot.lastActivityAt;
     if (event.kind === 'collected') { snapshot.lastSettlementAt = snapshot.lastActivityAt; snapshot.settlements++; }
-    if (event.kind === 'error') snapshot.lastError = { at: snapshot.lastActivityAt, code: String(event.code ?? event.error?.code ?? 'LONGRUN_OBSERVATION_ERROR').slice(0, 100) };
+    if (event.kind === 'error') {
+      const detail = { at: snapshot.lastActivityAt, code: String(event.code ?? event.error?.code ?? 'LONGRUN_OBSERVATION_ERROR').slice(0, 100) };
+      snapshot.lastError = detail;
+      snapshot[event.scope === 'source' ? 'sourceError' : event.scope === 'projection' ? 'projectionError' : 'reconcileError'] = detail;
+    }
     persist();
   };
   const close = async () => {
@@ -181,11 +208,18 @@ export async function runManagedWatcher({ projectRoot, runtimeHome, start, heart
     return closing;
   };
   try {
-    assertStartIntent(layout);
+    const installed = assertStartIntent(layout);
+    const installedInterval = installed ? reconcileSeconds(installed.reconcileIntervalSeconds) * 1000 : null;
+    if (installedInterval !== null && reconcileIntervalMs !== undefined && reconcileIntervalMs !== installedInterval) {
+      throw serviceError('LONGRUN_SERVICE_CONFLICT', 'Watcher reconciliation interval must match the installed service');
+    }
+    reconcileIntervalMs = reconcileInterval(installedInterval ?? reconcileIntervalMs);
     owner = ownProcess(layout, 'watch'); writeRuntimeJSON(layout.ownerPath, owner);
-    snapshot = { ...owner, phase: 'starting', sequence: 0, startedAt: owner.at, lastCheckAt: null, lastError: null, settlements: 0 };
+    snapshot = { ...owner, phase: 'starting', sequence: 0, startedAt: owner.at, lastCheckAt: null, lastError: null, settlements: 0,
+      reconciliationVersion: 1, reconcileIntervalMs, lastSuccessfulReconcileAt: null, lastSuccessfulProjectionAt: null,
+      reconcileStatus: 'unobserved', projectionStatus: 'unobserved', sourceError: null };
     persist();
-    watcher = await start({ onReady, onActivity, onError: error => onActivity({ kind: 'error', code: error?.code }) });
+    watcher = await start({ onReady, onActivity, reconcileIntervalMs, onError: error => onActivity({ kind: 'error', code: error?.code }) });
     timer = setInterval(() => { try { persist(); boundRuntimeLogs(layout); } catch { /* Last persisted heartbeat becomes stale; do not hide it. */ } }, heartbeatMs); timer.unref();
     Promise.resolve(watcher.ready).catch(rejectReady);
     return { ...watcher, ready, close, layout, runId: owner.runId, onActivity };

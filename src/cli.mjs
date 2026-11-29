@@ -9,17 +9,18 @@ import { trialTask } from './core/trial.mjs';
 import { createLongrunServiceManager } from './service.mjs';
 import { runManagedWatcher, recordManagedTick } from './service-runtime.mjs';
 import { withTaskLayout } from './layout.mjs';
+import { reconcileSeconds, isFatalObservationError } from './watch-policy.mjs';
 
 const commands = new Set(['types', 'design', 'create', 'list', 'validate', 'plan', 'trial', 'enable', 'disable', 'pause', 'resume', 'status', 'verify', 'round', 'rereview', 'collect', 'tick', 'watch', 'reply', 'service']);
 const flagCommands = {
   project: null, all: ['tick', 'watch'], type: ['design', 'create'], brief: ['create'], goal: ['create'], definition: ['create'],
   reason: ['enable', 'disable', 'pause'], result: ['trial'], answers: ['trial', 'reply'], memory: ['trial'], ids: ['rereview'],
   entrypoint: ['service'], 'entry-args': ['service'], node: ['service'], 'runtime-home': ['service'],
-  'interval-seconds': ['service'], 'open-rounds': ['service'],
+  'interval-seconds': ['service'], 'open-rounds': ['service'], 'reconcile-interval-seconds': ['service', 'watch'],
   component: ['service'], stream: ['service'], lines: ['service'],
 };
 const printJSON = value => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-const HELP = `js-longrun — persistent project tasks\n\nUsage: js-longrun [--project <directory>] <command> [task-id] [options]\n\nCommands:\n  service install|start|stop|restart|status|health|logs|uninstall\n  types | list\n  design <id> [--type review-items@1|change-report@1]\n  create <id> [--type <type>] --brief <file> | --goal <text> [--definition <file>]\n  validate | plan | status | verify <id>\n  trial <id> --result <file> [--answers <file>] [--memory <file>]\n  enable <id> --reason <authorization>\n  disable | pause <id> [--reason <text>]\n  resume | round | collect <id>\n  rereview <id> --ids R0001:I0001,R0002:I0001\n  reply <id> --answers <file>\n  tick [id | --all] | watch [--all]\n\nProject defaults to the current directory. Create stays draft; enable does not start work.\nTick collects by default; LONGRUN_OPEN_ROUNDS=1 permits eligible enabled tasks to start.\nWatch collects only. Trial uses supplied local fixtures and sends no messages.\nTask cadence: minIntervalMinutes (after-settlement) or intervalMinutes (fixed-interval),\n  integer minutes >= 5; legacy hour fields remain supported, one unit per trigger.\nService install options: --entrypoint <file> --entry-args <JSON-array> --node <file>\n  --interval-seconds <seconds> --open-rounds true|false --runtime-home <directory>.\nInstall does not start services or enable tasks. Service status/health are read-only.\n--help, -h, --version, -v are read-only.\n`;
+const HELP = `js-longrun — persistent project tasks\n\nUsage: js-longrun [--project <directory>] <command> [task-id] [options]\n\nCommands:\n  service install|start|stop|restart|status|health|logs|uninstall\n  types | list\n  design <id> [--type review-items@1|change-report@1]\n  create <id> [--type <type>] --brief <file> | --goal <text> [--definition <file>]\n  validate | plan | status | verify <id>\n  trial <id> --result <file> [--answers <file>] [--memory <file>]\n  enable <id> --reason <authorization>\n  disable | pause <id> [--reason <text>]\n  resume | round | collect <id>\n  rereview <id> --ids R0001:I0001,R0002:I0001\n  reply <id> --answers <file>\n  tick [id | --all] | watch [--all]\n\nProject defaults to the current directory. Create stays draft; enable does not start work.\nTick collects by default; LONGRUN_OPEN_ROUNDS=1 permits eligible enabled tasks to start.\nWatch collects only. Trial uses supplied local fixtures and sends no messages.\nTask cadence: minIntervalMinutes (after-settlement) or intervalMinutes (fixed-interval),\n  integer minutes >= 5; legacy hour fields remain supported, one unit per trigger.\nService install options: --entrypoint <file> --entry-args <JSON-array> --node <file>\n  --interval-seconds <seconds> --open-rounds true|false --runtime-home <directory>.\nWatch/service install: --reconcile-interval-seconds <seconds> (default 30; separate from tick).\nInstall does not start services or enable tasks. Service status/health are read-only.\n--help, -h, --version, -v are read-only.\n`;
 
 export function parseArguments(argv, cwd = process.cwd()) {
   const flags = new Map(), positional = [];
@@ -61,7 +62,7 @@ async function handleCommand({ root, command, taskId, explicitTask = !!taskId, f
   if (command === 'service') {
     const actions = ['install', 'start', 'stop', 'restart', 'status', 'health', 'logs', 'uninstall'];
     if (!actions.includes(taskId)) throw new Error(`service requires one of: ${actions.join(', ')}`);
-    for (const key of ['entrypoint', 'entry-args', 'node', 'interval-seconds', 'open-rounds']) {
+    for (const key of ['entrypoint', 'entry-args', 'node', 'interval-seconds', 'open-rounds', 'reconcile-interval-seconds']) {
       if (flags.has(key) && taskId !== 'install') throw new Error(`--${key} is only supported by service install`);
     }
     for (const key of ['component', 'stream', 'lines']) {
@@ -73,6 +74,7 @@ async function handleCommand({ root, command, taskId, explicitTask = !!taskId, f
     }
     if (flags.has('entry-args')) options.entryArgs = JSON.parse(flags.get('entry-args'));
     if (flags.has('interval-seconds')) options.intervalSeconds = Number(flags.get('interval-seconds'));
+    if (flags.has('reconcile-interval-seconds')) options.reconcileIntervalSeconds = reconcileSeconds(Number(flags.get('reconcile-interval-seconds')));
     if (flags.has('open-rounds')) {
       if (!['true', 'false'].includes(flags.get('open-rounds'))) throw new Error('--open-rounds requires true or false');
       options.openRounds = flags.get('open-rounds') === 'true';
@@ -108,6 +110,7 @@ async function handleCommand({ root, command, taskId, explicitTask = !!taskId, f
       if (results.some(result => result.action === 'error')) process.exitCode = 1;
       return true;
     }
+    const configuredReconcileMs = flags.has('reconcile-interval-seconds') ? reconcileSeconds(Number(flags.get('reconcile-interval-seconds'))) * 1000 : watcherOptions.reconcileIntervalMs;
     let watcher, stopRequested = false, closePromise;
     const close = async () => {
       stopRequested = true;
@@ -117,16 +120,15 @@ async function handleCommand({ root, command, taskId, explicitTask = !!taskId, f
     const onSignal = () => { void close().catch(error => { process.stderr.write(`${error.stack ?? error}\n`); process.exitCode = 1; }); };
     process.once('SIGTERM', onSignal); process.once('SIGINT', onSignal);
     try {
-      watcher = await api.runManagedWatcher({ projectRoot: root, start: ({ onReady, onActivity, onError }) => {
+      watcher = await api.runManagedWatcher({ projectRoot: root, reconcileIntervalMs: configuredReconcileMs, start: ({ onReady, onActivity, reconcileIntervalMs }) => {
         const observer = api.watchServiceClient({ projectRoot: root });
         let collector;
         try {
-          collector = api.startProjectWatcher({ ...watcherOptions, root, client: observer, routes, onReady, onActivity,
-            onResult: result => print({ at: new Date().toISOString(), ...result }),
+          collector = api.startProjectWatcher({ ...watcherOptions, reconcileIntervalMs: reconcileIntervalMs ?? configuredReconcileMs, root, client: observer, routes, onReady, onActivity,
+            onResult: result => { if (result.action === 'collected' || result.error || result.diagnostics?.length) print({ at: new Date().toISOString(), ...result }); },
             onError: error => {
-              onError(error);
               process.stderr.write(`${new Date().toISOString()} ${error.stack ?? error}\n`);
-              if (['WATCH_REOPEN_REQUIRED', 'WATCH_FAILED'].includes(error.code)) { process.exitCode = 1; onSignal(); }
+              if (isFatalObservationError(error)) { process.exitCode = 1; onSignal(); }
             },
           });
         } catch (error) { void observer.close(); throw error; }

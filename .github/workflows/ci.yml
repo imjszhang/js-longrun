@@ -17,7 +17,12 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Install exact observer SDK for integration checks
+        run: npm install --prefix "$RUNNER_TEMP/observer-sdk" --ignore-scripts --no-audit --no-fund --package-lock=false js-superagent@0.15.0-alpha.21
       - run: npm run release:prepare
+        env:
+          JS_LONGRUN_CONTEXT_SDK: ${{ runner.temp }}/observer-sdk/node_modules/js-superagent/src/index.mjs
+          JS_LONGRUN_OBSERVER_SDK: ${{ runner.temp }}/observer-sdk/node_modules/js-superagent/src/index.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: js-longrun-${{ matrix.os }}-node-${{ matrix.node }}

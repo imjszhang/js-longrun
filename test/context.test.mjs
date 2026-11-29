@@ -193,3 +193,19 @@ test('task builder is generic and does not copy business text or source paths', 
   assert.doesNotMatch(JSON.stringify(row), /never disclose/);
   assert.equal(row.observedAt, now.toISOString());
 });
+
+test('global observer identity failures propagate through every projection read boundary', async () => {
+  const failure = Object.assign(new Error('observer identity changed'), { code: 'WATCH_REOPEN_REQUIRED' });
+  for (const boundary of ['capabilities', 'identity', 'publish', 'inventory', 'list']) {
+    const client = {
+      hostFactsCapabilities() { if (boundary === 'capabilities') throw failure; return { version: 1 }; },
+      identity() { if (boundary === 'identity') throw failure; return { initialDomainId: 'domain', initialAssignmentId: 'assignment' }; },
+      publishHostFacts() { if (boundary === 'publish') throw failure; return { status: 'unchanged' }; },
+      listHostFacts() { if (boundary === 'inventory') throw failure; return []; },
+    };
+    await assert.rejects(syncProjectFacts({ root: '/unused', client, routes: { list: () => { if (boundary === 'list') throw failure; return [{ id: 'fixture' }]; },
+      facts: () => [{ scope: 'ticket', producer: 'fixture', key: 'run', ticketId: 'original', observedAt: '2026-11-29T00:00:00Z',
+        facts: { taskId: 'fixture', runId: 'one', runKind: 'report' } }],
+    } }), { code: 'WATCH_REOPEN_REQUIRED' });
+  }
+});
