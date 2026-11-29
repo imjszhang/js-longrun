@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { listTasks, loadState } from './core/definitions.mjs';
 import { resolveLayout } from './layout.mjs';
+import { reconcileSeconds, reconcileFreshnessMs } from './watch-policy.mjs';
 import { resolveRuntimeLayout, checkedPath, readRuntimeJSON, writeRuntimeJSON, ensureRuntime, acquireRuntimeLock,
   processIdentity, ownerState, serviceError, runtimeLogPaths, boundRuntimeLogs } from './service-runtime.mjs';
 
@@ -119,7 +120,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     return { schemaVersion: 1, installed: !!value, intent: value?.intent ?? 'uninstalled', projectRoot: layout.projectRoot,
       runtimeDir: layout.runtimeDir, packageVersion, installedVersion: value?.packageVersion ?? null,
       tasksDir: currentTasksDir, installedTasksDir: value?.tasksDir ?? null, configurationMatches: !value || (currentTasksDir === value.tasksDir && entryMatches),
-      entrypoint: value?.entrypoint ?? null, intervalSeconds: value?.intervalSeconds ?? null, openRounds: value?.openRounds ?? false,
+      entrypoint: value?.entrypoint ?? null, intervalSeconds: value?.intervalSeconds ?? null, reconcileIntervalSeconds: value ? reconcileSeconds(value.reconcileIntervalSeconds) : null, openRounds: value?.openRounds ?? false,
       labels, plistPaths: paths, observedAt: new Date(now()).toISOString(),
       watch: { ...watch, process: watchOwner.state, runId: watchOwner.owner?.runId ?? null, observation: watchObservation },
       tick: { ...tick, process: tickOwner.state, runId: tickOwner.owner?.runId ?? null, observation: tickObservation },
@@ -132,12 +133,22 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     const validOwner = observation && observation.runId === state.watch.runId && observation.pid === readOwner('watch')?.pid;
     const heartbeatTime = Date.parse(observation?.heartbeatAt), age = now() - heartbeatTime;
     const fresh = validOwner && Number.isFinite(age) && age >= -1000 && age <= 30_000;
+    const intervalMs = (state.reconcileIntervalSeconds ?? 30) * 1000;
+    const reconcileAgeMs = now() - Date.parse(observation?.lastSuccessfulReconcileAt);
+    const freshnessMs = reconcileFreshnessMs(intervalMs);
+    const observedPolicy = observation?.reconciliationVersion === 1 && observation?.reconcileIntervalMs === intervalMs;
+    const reconcileFresh = validOwner && observedPolicy && Number.isFinite(reconcileAgeMs) && reconcileAgeMs >= -1000 && reconcileAgeMs <= freshnessMs;
     let localState = !state.installed ? 'not-installed' : state.intent === 'stopped' ? 'stopped' : 'healthy';
     if (state.installed && state.intent === 'running') {
       if (state.watch.process !== 'alive') reasons.push('watch-owner-unverified-or-exited');
       if (!fresh) reasons.push('watch-heartbeat-stale-or-unobserved');
       if (observation?.phase !== 'ready') reasons.push('watch-startup-not-ready');
       if (observation?.lastError) reasons.push('watch-check-failed');
+      if (observation?.sourceError) reasons.push('watch-source-failed');
+      if (!observedPolicy) reasons.push('watch-reconciliation-policy-unobserved-or-mismatched');
+      if (!reconcileFresh) reasons.push('watch-reconcile-stale-or-unobserved');
+      if (observation?.reconcileStatus === 'partial') reasons.push('watch-reconcile-incomplete');
+      if (observation?.projectionStatus !== 'complete' || observation?.projectionError) reasons.push('watch-projection-incomplete');
       const checkingSince = Date.parse(observation?.checkStartedAt);
       if (Number.isFinite(checkingSince) && now() - checkingSince > (options.watchCheckTimeoutMs ?? 300_000)) reasons.push('watch-check-overdue');
       if (!state.tick.loaded) reasons.push('periodic-tick-not-loaded');
@@ -163,6 +174,13 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     const healthy = localState === 'healthy' && (!dependency || dependencyHealth.healthy === true);
     return { ...state, state: localState === 'healthy' && !healthy ? 'degraded' : localState, healthy, localState, reasons,
       heartbeatAgeMs: Number.isFinite(age) ? Math.max(0, age) : null, dependency: dependencyHealth,
+      observation: { state: !observedPolicy ? 'unobserved' : !reconcileFresh ? 'stale' : observation?.reconcileStatus === 'partial' ? 'partial' : 'fresh',
+        checking: !!observation?.checkStartedAt, lastSuccessfulReconcileAt: observation?.lastSuccessfulReconcileAt ?? null,
+        ageMs: Number.isFinite(reconcileAgeMs) ? Math.max(0, reconcileAgeMs) : null, freshnessMs, reconcileIntervalMs: intervalMs,
+        lastTriggerSources: observation?.lastTriggerSources ?? [] },
+      source: { state: observation?.sourceError ? 'failed' : observedPolicy ? 'advisory' : 'unobserved', error: observation?.sourceError ?? null },
+      projection: { state: observation?.projectionStatus ?? 'unobserved', error: observation?.projectionError ?? null },
+      nextReconcileEstimate: reconcileFresh ? new Date(Date.parse(observation.lastSuccessfulReconcileAt) + intervalMs).toISOString() : null,
       nextCheckEstimate: state.installed && state.intent === 'running' ? new Date((Date.parse(state.tick.observation?.finishedAt ?? manifest()?.startedAt) || now()) + state.intervalSeconds * 1000).toISOString() : null,
       timing: 'Login-session timer; sleep and logout can delay execution. Task due times remain business state.' };
   }
@@ -172,6 +190,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     regularFile(entrypoint); regularFile(nodePath);
     const intervalSeconds = options.intervalSeconds ?? 3600;
     if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 31_536_000) throw new Error('intervalSeconds must be an integer between 1 and 31536000');
+    const reconcileIntervalSeconds = reconcileSeconds(options.reconcileIntervalSeconds);
     const entryArgs = options.entryArgs ?? ['--project', layout.projectRoot];
     if (!Array.isArray(entryArgs) || entryArgs.some(value => typeof value !== 'string' || value.includes('\0'))) throw new Error('entryArgs must be an array of strings');
     if (options.openRounds !== undefined && typeof options.openRounds !== 'boolean') throw new Error('openRounds must be a boolean');
@@ -181,7 +200,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     }
     const result = { schemaVersion: 1, installId: randomUUID(), projectRoot: layout.projectRoot, runtimeHome: layout.runtimeHome, runtimeDir: layout.runtimeDir,
       tasksDir: resolveLayout(layout.projectRoot).tasksDir,
-      packageVersion, nodePath, entrypoint, entryArgs, intervalSeconds, openRounds: options.openRounds ?? false, environment,
+      packageVersion, nodePath, entrypoint, entryArgs, intervalSeconds, reconcileIntervalSeconds, openRounds: options.openRounds ?? false, environment,
       labels, plistPaths: paths, logDir: layout.logDir, intent: 'stopped', installedAt: new Date(now()).toISOString() };
     result.entryDigest = entryDigest(result);
     result.plistHashes = Object.fromEntries(['watch', 'tick'].map(kind => [kind, sha(longrunServicePlist(result, kind))]));

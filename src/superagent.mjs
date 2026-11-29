@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createProjectAgent } from 'js-superagent';
+import * as superagent from 'js-superagent';
 
 function explicitRoot(projectRoot) {
   if (typeof projectRoot !== 'string' || !projectRoot.trim()) {
@@ -10,12 +11,20 @@ function explicitRoot(projectRoot) {
   return root;
 }
 
+const unsupportedObserver = () => Object.assign(new Error('js-superagent must support public read-only project observers; upgrade the bound component'), { code: 'LONGRUN_OBSERVER_UNSUPPORTED' });
+function existingObserver(root, openObserver) {
+  if (!openObserver && (superagent.projectObserverCapabilities?.().version !== 1 || typeof superagent.openProjectObserver !== 'function')) throw unsupportedObserver();
+  const observer = openObserver ? openObserver(root) : superagent.openProjectObserver({ projectRoot: root });
+  if (observer.capabilities?.().version !== 1) { observer.close(); throw unsupportedObserver(); }
+  return observer;
+}
+
 /**
  * Client for an existing js-superagent project. It submits and reads work; it
  * never runs a worker, configures an executor, or starts another channel listener.
  * `open` is a host/test integration seam, not a task-definition option.
  */
-export function serviceClient({ projectRoot, open } = {}) {
+export function serviceClient({ projectRoot, open, openObserver } = {}) {
   const root = explicitRoot(projectRoot);
   const opener = open ?? (projectRoot => createProjectAgent({ projectRoot }).init());
   async function withProject(fn) {
@@ -26,6 +35,10 @@ export function serviceClient({ projectRoot, open } = {}) {
       finally { runtime.close(); }
     }
   }
+  function withObserver(fn) {
+    const observer = existingObserver(root, openObserver);
+    try { return fn(observer); } finally { observer.close(); }
+  }
   const capabilities = runtime => typeof runtime.hostFactsCapabilities === 'function' ? runtime.hostFactsCapabilities() : { version: 0 };
   function identity(runtime, id, detail = typeof runtime.getDetailed === 'function' ? runtime.getDetailed(id) : null) {
     return { domainId: detail?.domainId ?? null, initialDomainId: detail?.initialDomainId ?? null,
@@ -34,6 +47,8 @@ export function serviceClient({ projectRoot, open } = {}) {
       hostReference: detail?.hostReference ?? null };
   }
   return {
+    readNotificationConfiguration: () => withObserver(observer => observer.readNotificationConfiguration()),
+    findTicketsByHostReferences: references => withObserver(observer => observer.findTicketsByHostReferences(references)),
     hostFactsCapabilities: () => withProject(capabilities),
     publishHostFacts: fact => withProject(runtime => capabilities(runtime)?.version === 1 && typeof runtime.publishHostFacts === 'function'
       ? runtime.publishHostFacts(fact) : { status: 'unavailable', reason: 'host-facts-unsupported' }),
@@ -78,25 +93,65 @@ export function serviceClient({ projectRoot, open } = {}) {
   };
 }
 
-/** One read observer for the project; channel delivery remains owned by its service. */
-export function watchServiceClient({ projectRoot, open } = {}) {
+/** Existing-state observer for one watcher lifetime. Explicit commands keep the writer contract. */
+export function watchServiceClient({ projectRoot, open, openObserver } = {}) {
   const root = explicitRoot(projectRoot);
-  const client = serviceClient({ projectRoot: root, open });
-  const runtime = open ? open(root) : createProjectAgent({ projectRoot: root }).init();
+  const observer = existingObserver(root, openObserver);
+  const writer = serviceClient({ projectRoot: root, open, openObserver });
   let closed = false;
-  return {
-    ...client,
+  function current() {
+    if (closed) throw Object.assign(new Error('Project observer is closed'), { code: 'OBSERVER_CLOSED' });
+    return observer.assertCurrent();
+  }
+  const read = (method, ...args) => { current(); return observer[method](...args); };
+  const identity = value => ({ domainId: value.domainId ?? null, initialDomainId: value.initialDomainId ?? null,
+    assignmentId: value.assignmentId ?? null, initialAssignmentId: value.initialAssignmentId ?? null,
+    hostReferenceDomainId: value.hostReferenceDomainId ?? null, hostReferenceAssignmentId: value.hostReferenceAssignmentId ?? null,
+    hostReference: value.hostReference ?? null });
+  const client = {
+    assertCurrent: current,
+    hostFactsCapabilities: () => read('hostFactsCapabilities'),
+    listHostFacts: (filters = {}) => read('listHostFacts', filters),
+    publishHostFacts: async fact => {
+      const preview = read('previewHostFacts', fact);
+      if (preview.status !== 'would-store') return preview;
+      current();
+      // A preview is only an optimization. The writer still performs the final
+      // atomic identity/version checks if another publisher won the race.
+      const receipt = await writer.publishHostFacts(fact);
+      current(); return receipt;
+    },
+    identity: id => identity(read('readTicket', id)),
     observe: id => {
-      const domain = runtime.getDomainTicket(id), detail = typeof runtime.getDetailed === 'function' ? runtime.getDetailed(id) : null;
-      return { status: runtime.get(id).status, attentionId: domain.attention?.id ?? null,
-        domainId: detail?.domainId ?? domain.id ?? null, assignmentId: detail?.assignmentId ?? domain.assignments?.at(-1)?.id ?? null };
+      const value = read('readTicket', id);
+      return { status: value.status, attentionId: value.attentionId ?? null,
+        domainId: value.domainId ?? null, assignmentId: value.assignmentId ?? null };
     },
-    watchChanges: (listener, options) => runtime.watchChanges(listener, options),
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      try { await runtime.stop(); }
-      finally { runtime.close(); }
+    snapshot: (id, options = {}) => {
+      const value = read('readTicket', id), workspace = value.workspace;
+      const strict = !!(options.contractHash || value.materialBinding);
+      const inspection = strict && workspace ? read('inspectWorkspace', id) : null;
+      if (inspection?.workspace && inspection.workspace.provisionId !== workspace.provisionId) throw new Error('Workspace changed during material evidence collection');
+      return { status: value.status, report: value.report?.state ?? null, summary: value.report?.summary ?? null,
+        ...identity(value), workspacePath: workspace?.path ?? (strict ? null : root),
+        ...(strict ? { workspace: workspace ?? null, materialBinding: value.materialBinding ?? null,
+          workspacePreparation: value.workspacePreparation ?? null, workspaceHistory: value.workspaceHistory ?? [],
+          materialObservations: value.materialObservations ?? [], workerChanges: inspection?.changes ?? null } : {}),
+        answers: value.answers ?? [], attentionSnapshots: value.attentionSnapshots ?? [] };
     },
+    changes: id => read('inspectWorkspace', id).changes,
+    jobs: id => read('listJobs', id).map(job => ({ id: job.id, profileId: job.profileId, status: job.status })),
+    materialCapabilities: () => {
+      if (typeof observer.materialCapabilities !== 'function') throw unsupportedObserver();
+      return read('materialCapabilities');
+    },
+    readNotificationConfiguration: () => read('readNotificationConfiguration'),
+    findTicketsByHostReferences: references => read('findTicketsByHostReferences', references),
+    watchChanges: (listener, options) => { current(); return observer.watchChanges(listener, options); },
+    close: async () => { if (closed) return; closed = true; observer.close(); },
   };
+  for (const method of ['submit', 'createMaterialSnapshot', 'reply', 'answer', 'cancel']) client[method] = async (...args) => {
+    current(); const result = await writer[method](...args); current(); return result;
+  };
+  return client;
 }

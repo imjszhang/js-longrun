@@ -11,10 +11,10 @@ import { serviceClient, watchServiceClient } from 'js-longrun/superagent';
 
 const client = serviceClient({ projectRoot });
 const observer = watchServiceClient({ projectRoot });
-// The observer provides observe/watchChanges and must be closed during shutdown.
+// The observer reuses an existing-state read session; close it after draining the watcher.
 ```
 
-The adapter uses the public js-superagent SDK to submit, read, answer, reply and cancel tickets. It does not start another worker scheduler or Feishu listener. Generic tasks pass their frozen snapshot paths and capability restrictions when submitting a ticket. Both operational clients initialize the SDK runtime, which may initialize, migrate or recover its state. They are not strictly read-only diagnostics. The longrun service manager reads its own observations and the existing public superagent service/identity inspection APIs instead; no superagent change is required.
+The adapter uses the public js-superagent SDK to submit, read, answer, reply and cancel tickets. It does not start another worker scheduler or Feishu listener. Generic tasks pass their frozen snapshot paths and capability restrictions when submitting a ticket. The explicit operational `serviceClient` retains its writer initialization contract. `watchServiceClient` requires `js-superagent.projectObserverCapabilities().version === 1` and `openProjectObserver`: ticket snapshots, workspace inspection, jobs, identities, facts, notification configuration and host-reference lookup share one read-only existing-state session. No migration, recovery, model or channel listener is started by those reads. Host-fact publication calls the public `previewHostFacts` first; only a real change opens the protected writer, which still performs its final atomic validation. Explicit submit/answer/cancel operations retain the writer contract. An unsupported observer fails with `LONGRUN_OBSERVER_UNSUPPORTED`; no repeated-init fallback is allowed. `openObserver(projectRoot)` is a trusted integration/test seam. The service manager remains read-only.
 
 ## Project layout
 
@@ -61,6 +61,7 @@ Custom pipeline rules stay in the consumer. A project can provide route function
 - `instanceDirectory(root, row)` returns the project-relative instance directory to watch (default: `<tasksDir>/<row.id>`). A host with legacy paths must supply these explicitly instead of assuming its business routes also change filesystem subscriptions.
 - `load(root, row)` loads the matching state format.
 - `tick({ root, row, client, now, open })` and `collect(...)` delegate to the owning engine.
+- Optional `reconcile({ root, row, state, client, now, reasons })` replaces the watcher's generic single-running-ticket signature branch for that instance. It runs even with no `state.running`, unchanged leading ticket or failed/interrupted tickets; the owner decides its target set and terminal semantics. It must not open business rounds or run a batch.
 - `canOpen({ root, row, state })` supplies eligibility for a custom state format; actual business gates remain in its engine.
 - `preserveInitial({ root, row, state, view })` can recognize an already-frozen waiting review on watcher startup, preserving legacy state byte-for-byte.
 - `afterCollect({ root, row, result })` refreshes consumer views after watcher collection; retry is independent from settlement.
@@ -68,6 +69,14 @@ Custom pipeline rules stay in the consumer. A project can provide route function
 - `facts({ root, row })` returns bounded host fact records from the owning engine's authoritative state. The default uses the generic projector; a legacy engine supplies its own reader instead of teaching the package its business schema.
 
 Watcher options `onReady` and `onActivity` expose observations for the owning service manager. `onReady` fires after a successful initial catch-up and startup repair; the existing `watcher.ready` promise only means that the first attempt has ended and may resolve even when retryable errors occurred. Activity records distinguish a check, its success/failure, a durable collection and a follow-up view error. Ticket observation signatures include domain and assignment identity, so a replacement reconciles even when the public ID and status remain unchanged. Observations do not authorize new work or become another task database.
+
+`projectWatcherCapabilities()` from `js-longrun/project` returns `{ version: 1, reconciliationVersion: 1, partialResultsVersion: 1 }`. Hosts requiring the hook must check capabilities before starting rather than silently losing their custom reconciliation on an older package.
+
+A reconciliation result retains the existing `action`/`record` shape, with optional `complete` (defaults to true) and `diagnostics: [{ code, retryable? }]`. Complete means the current observation covers every target, not that the tickets have finished. `action: 'collected'` means this call committed new progress. Longrun records progress and schedules `afterCollect` before handling a partial result or legacy `error`; a failed sibling target cannot hide already completed work. A result with `complete: false` and no diagnostics is cooperative pagination: it gets a fair continuation without an error log or error backoff. Diagnostics keep full-observation freshness incomplete and retry unless explicitly nonretryable. Hooks must be idempotent, preserve original bindings, isolate per-target failures and bound each pass. Repeating unchanged state must return `unchanged`, not another settlement.
+
+Watcher reasons include `startup`, `sdk`, `directory`, `periodic`, `retry`, `registration`, `continuation` and `manual`. They are advisory wake sources, never proof of a business transition. All sources coalesce into one serial pass; trailing events are retained, continuation yields to the event loop, and close drains before disposing the read session. `onStart` still succeeds once per process, while each committed result has an independent retryable `afterCollect`. Default routes without the hook keep frozen waiting-review and failed/interrupted recovery semantics.
+
+`reconcileIntervalMs` defaults to 30000. Only a completed authoritative pass satisfies that safety deadline; incoming events and incomplete passes cannot defer it. This timer never calls `tick`, changes due times or opens work. A custom owner may limit the fast hook to existing active receipts and reserve historical discovery for startup, scheduled tick and explicit collection; such an owner must document that a missing receipt after a crash is not repaired within the fast interval.
 
 Every custom engine must use the same package lock and preserve ticket/output identity checks. Routes are code explicitly supplied by the host, not code loaded from task JSON.
 

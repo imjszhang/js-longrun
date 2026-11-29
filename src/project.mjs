@@ -4,6 +4,7 @@ import { resolveLayout, withTaskLayout } from './layout.mjs';
 import { listTasks, loadState, safePath } from './core/definitions.mjs';
 import { tickTask, collectTask } from './core/runtime.mjs';
 import { readTaskFacts, syncProjectFacts } from './context.mjs';
+import { reconcileInterval, isFatalObservationError } from './watch-policy.mjs';
 
 /** Routes are trusted host code; task definitions cannot load routes or grant permissions. */
 const defaultRoutes = {
@@ -59,55 +60,63 @@ function watchDirectory(directory, listener, onError) {
   return () => watcher.close();
 }
 
-/** One SDK invalidation source for all registered tasks; never opens rounds. */
+/** Public feature negotiation; hosts never infer support from a package version. */
+export function projectWatcherCapabilities() {
+  return { version: 1, reconciliationVersion: 1, partialResultsVersion: 1 };
+}
+
+/** Events accelerate observation; a bounded safety check never opens rounds. */
 export function startProjectWatcher(options) { return withTaskLayout(options.root, () => startWatcherInLayout(options)); }
 function startWatcherInLayout({ root, client, onResult = () => {}, onError = () => {}, onReady = () => {}, onActivity = () => {},
-  retryMs = 5000, debounceMs = 50, now = () => new Date(), ids, routes = {}, watchDirectory: watch = watchDirectory,
+  retryMs = 5000, debounceMs = 50, reconcileIntervalMs, now = () => new Date(), ids, routes = {}, watchDirectory: watch = watchDirectory,
 }) {
+  reconcileIntervalMs = reconcileInterval(reconcileIntervalMs);
   const api = { ...defaultRoutes, ...routes }, signatures = new Map(), directoryWatches = new Map(), pendingFollowups = new Map();
+  if (api.reconcile !== undefined && typeof api.reconcile !== 'function') throw new Error('routes.reconcile must be a function');
   const registryDirectories = api.registryDirectories(root).map(relative => safePath(root, relative));
   if (!registryDirectories.length) throw new Error('Watcher requires at least one registry directory');
-  // A freshly installed consumer can start watching before creating its first
-  // task. Create only the registry directory, not a task or execution runtime.
   for (const directory of registryDirectories) fs.mkdirSync(directory, { recursive: true });
-  let closed = false, dirty = false, timer, retryTimer, registrationTimer, draining, startupPending = true, readyAnnounced = false, errors = 0;
-  function activity(kind, detail = {}) { try { onActivity({ kind, at: now().toISOString(), ...detail }); } catch { /* diagnostics must not change settlement */ } }
-  function error(error, taskId) {
-    errors++; activity('error', { taskId, code: error?.code, error: message(error) });
-    try { onError(error, taskId); } catch { /* diagnostics cannot stop unrelated tasks */ }
-    if (!closed && !retryTimer) retryTimer = setTimeout(() => { retryTimer = null; wake(); }, retryMs);
+  let closed = false, halted = false, timer, retryTimer, registrationTimer, safetyTimer, draining, startupPending = true, readyAnnounced = false;
+  let errors = 0, observationErrors = 0, projectionErrors = 0, collectionSequence = 0;
+  const reasons = new Set(['startup']);
+  function activity(kind, detail = {}) { try { onActivity({ kind, at: now().toISOString(), ...detail }); } catch { /* diagnostics never change settlement */ } }
+  function error(cause, taskId, { scope = 'reconcile', retryable = true } = {}) {
+    errors++;
+    if (isFatalObservationError(cause)) halted = true;
+    if (scope === 'projection') projectionErrors++; else observationErrors++;
+    activity('error', { taskId, scope, code: cause?.code, error: message(cause) });
+    try { onError(cause, taskId); } catch { /* one diagnostic cannot stop unrelated tasks */ }
+    if (retryable && !closed && !halted && !retryTimer) retryTimer = setTimeout(() => { retryTimer = null; wake('retry'); }, retryMs);
+  }
+  function armSafety() {
+    clearTimeout(safetyTimer);
+    if (closed || halted) return;
+    safetyTimer = setTimeout(() => { armSafety(); wake('periodic'); }, reconcileIntervalMs);
+    safetyTimer.unref?.();
   }
   function updateDirectoryWatches(rows) {
-    const wanted = new Map(registryDirectories.map(directory => [directory, false]));
+    const wanted = new Set(registryDirectories);
     for (const row of rows) {
       try {
         const directory = safePath(root, api.instanceDirectory(root, row));
-        if (fs.existsSync(directory)) wanted.set(directory, true);
+        if (fs.existsSync(directory)) wanted.add(directory);
       } catch (cause) { error(cause, row.id); }
     }
     for (const [directory, stop] of directoryWatches) if (!wanted.has(directory)) { stop(); directoryWatches.delete(directory); }
-    for (const directory of wanted.keys()) if (!directoryWatches.has(directory)) {
-      // Native directory events may name a temporary/renamed file or only the
-      // directory itself. Treat every event as invalidation and let signatures
-      // suppress unrelated changes instead of assuming a particular filename.
-      directoryWatches.set(directory, watch(directory, wake, cause => error(cause)));
-      // Registration can return before the native subscription is fully armed.
-      // One catch-up read closes that startup gap; this is not a polling loop.
+    for (const directory of wanted) if (!directoryWatches.has(directory)) {
+      directoryWatches.set(directory, watch(directory, () => wake('directory'), cause => error(cause, undefined, { scope: 'source' })));
       if (!registrationTimer) registrationTimer = setTimeout(() => {
-        registrationTimer = null;
-        wake();
+        registrationTimer = null; wake('registration');
       }, 100);
     }
   }
-  async function reconcile() {
-    const errorsBefore = errors;
-    activity('checking');
-    // Host projections can be repaired after a previous process exited between
-    // durable settlement and rendering. Failure must not block collection, and
-    // a successful repair runs only once for this watcher instance.
+  async function reconcile(triggerReasons) {
+    const errorsBefore = errors, observedBefore = observationErrors, projectedBefore = projectionErrors;
+    let complete = true;
+    await client.assertCurrent?.();
     if (startupPending) {
       try { await api.onStart({ root }); startupPending = false; }
-      catch (cause) { error(cause); }
+      catch (cause) { error(cause, undefined, { scope: 'startup' }); }
     }
     let rows;
     try { rows = selected(api.list(root), ids); }
@@ -119,65 +128,112 @@ function startWatcherInLayout({ root, client, onResult = () => {}, onError = () 
     const present = new Set(rows.map(row => row.id));
     for (const id of signatures.keys()) if (!present.has(id)) signatures.delete(id);
     for (const row of rows) {
+      if (closed || halted) { complete = false; break; }
       try {
-        const state = api.load(root, row), active = state.running;
-        if (!active) { signatures.delete(row.id); if (row.error) throw new Error(row.error); continue; }
-        const view = active.ticketId ? await client.observe(active.ticketId) : { status: 'unbound' };
-        const next = JSON.stringify([active.ticketId, active.runId, view.domainId ?? null, view.assignmentId ?? null, view.status, view.attentionId ?? null]);
-        if (['failed', 'interrupted'].includes(view.status)) { signatures.set(row.id, next); continue; }
-        if (signatures.get(row.id) === next) continue;
-        // A project adapter may retain an already frozen waiting review on restart.
-        // This hook is only evaluated for the first observed state of each task.
-        if (!signatures.has(row.id) && api.preserveInitial({ root, row, state, view })) {
-          signatures.set(row.id, next); continue;
+        const state = api.load(root, row);
+        let result, next;
+        if (api.reconcile) {
+          // The trusted owner knows its complete target set and terminal semantics.
+          // Never gate this branch on the generic single-running-ticket signature.
+          result = await api.reconcile({ root, row, state, client, now: now(), reasons: [...triggerReasons] });
+        } else {
+          const active = state.running;
+          if (!active) { signatures.delete(row.id); if (row.error) throw new Error(row.error); continue; }
+          const view = active.ticketId ? await client.observe(active.ticketId) : { status: 'unbound' };
+          next = JSON.stringify([active.ticketId, active.runId, view.domainId ?? null, view.assignmentId ?? null, view.status, view.attentionId ?? null]);
+          if (['failed', 'interrupted'].includes(view.status)) { signatures.set(row.id, next); continue; }
+          if (signatures.get(row.id) === next) continue;
+          if (!signatures.has(row.id) && api.preserveInitial({ root, row, state, view })) {
+            signatures.set(row.id, next); continue;
+          }
+          result = await api.collect({ root, row, client, now: now() });
         }
-        const result = await api.collect({ root, row, client, now: now() });
-        if (result.error) throw new Error(result.error);
-        signatures.set(row.id, next);
-        if (result.action === 'collected') { pendingFollowups.set(`${row.id}:${next}`, { root, row, result }); activity('collected', { taskId: row.id, runId: result.record?.runId, status: result.record?.status }); }
-        try { onResult({ ...result, taskId: row.id }); } catch (cause) { error(cause, row.id); }
-      } catch (cause) { error(cause, row.id); }
+        if (!result || typeof result.action !== 'string') throw new Error('Reconciliation must return an action');
+        // A partial result can include committed progress. Preserve it BEFORE
+        // reporting failures, and retry derived views independently of collection.
+        if (result.action === 'collected') {
+          pendingFollowups.set(`${row.id}:${++collectionSequence}`, { root, row, result });
+          activity('collected', { taskId: row.id, runId: result.record?.runId, status: result.record?.status });
+        }
+        try { onResult({ ...result, taskId: row.id }); } catch (cause) { error(cause, row.id, { scope: 'projection' }); }
+        const diagnostics = result.diagnostics ?? [];
+        if (!Array.isArray(diagnostics)) throw new Error('Reconciliation diagnostics must be an array');
+        if (result.error || diagnostics.length) {
+          complete = false;
+          const failures = diagnostics.length ? diagnostics : [{ code: 'RECONCILE_FAILED' }];
+          for (const detail of failures) error(Object.assign(new Error(result.error ? String(result.error) : 'Reconciliation target observation failed'), {
+            code: typeof detail?.code === 'string' ? detail.code : 'RECONCILE_INCOMPLETE',
+          }), row.id, { retryable: detail?.retryable !== false });
+        } else if (result.complete === false) {
+          complete = false;
+          // A bounded owner may need more pages. Yield fairly without treating
+          // continuation as an error or waiting for the error backoff.
+          wake('continuation');
+        } else if (next !== undefined) signatures.set(row.id, next);
+      } catch (cause) { complete = false; error(cause, row.id); }
     }
-    // Derived views can fail independently of durable settlement. Keep their
-    // follow-up pending and retry it without collecting the completed run again.
+    complete = complete && observationErrors === observedBefore && !closed && !halted;
+    activity('observation', { complete, reasons: triggerReasons, taskCount: rows.length });
+    if (complete) armSafety(); // only a finished authoritative pass satisfies the deadline
     for (const [key, context] of pendingFollowups) {
+      if (closed || halted) break;
       try { await api.afterCollect(context); pendingFollowups.delete(key); }
-      catch (cause) { error(cause, context.row.id); }
+      catch (cause) { error(cause, context.row.id, { scope: 'projection' }); }
     }
-    const contextSync = await syncProjectFacts({ root, client, routes: api, ids });
+    const contextSync = closed || halted ? { status: 'pending', reason: 'observer-stopped' } : await syncProjectFacts({ root, client, routes: api, ids });
     activity('context-sync', { contextSync });
-    if (contextSync.status === 'pending') error(Object.assign(new Error('Host context synchronization pending'), { code: 'HOST_CONTEXT_SYNC_PENDING' }));
-    activity('reconcile', { ok: errors === errorsBefore, errors: errors - errorsBefore, taskCount: rows.length, pendingFollowups: pendingFollowups.size });
-    if (!readyAnnounced && !startupPending && errors === errorsBefore) {
+    if (!closed && !halted && ['pending', 'partial'].includes(contextSync.status)) error(Object.assign(new Error('Host context synchronization incomplete'), {
+      code: contextSync.status === 'pending' ? 'HOST_CONTEXT_SYNC_PENDING' : 'HOST_CONTEXT_SYNC_PARTIAL',
+    }), undefined, { scope: 'projection', retryable: contextSync.status === 'pending' });
+    const projectionComplete = !closed && !halted && projectionErrors === projectedBefore && pendingFollowups.size === 0;
+    activity('projection', { complete: projectionComplete, pendingFollowups: pendingFollowups.size });
+    const ok = complete && projectionComplete && errors === errorsBefore;
+    activity('reconcile', { ok, complete, errors: errors - errorsBefore, taskCount: rows.length, reasons: triggerReasons, pendingFollowups: pendingFollowups.size });
+    if (!readyAnnounced && !startupPending && ok) {
       readyAnnounced = true;
       try { onReady({ at: now().toISOString(), taskCount: rows.length }); } catch (cause) { error(cause); }
     }
   }
-
+  function schedule() {
+    if (!closed && !halted && !draining && !timer && reasons.size) timer = setTimeout(() => { timer = null; void drain(); }, debounceMs);
+  }
   function drain() {
-    if (closed) return Promise.resolve();
-    dirty = true;
+    if (closed || halted) return Promise.resolve();
     if (draining) return draining;
-    draining = (async () => {
-      while (dirty && !closed) {
-        dirty = false;
-        try { await reconcile(); } catch (cause) { dirty = false; error(cause); break; }
-      }
-    })().finally(() => { draining = null; });
+    const triggerReasons = [...reasons]; reasons.clear();
+    activity('checking', { reasons: triggerReasons });
+    draining = Promise.resolve().then(() => reconcile(triggerReasons)).catch(cause => {
+      error(cause);
+      activity('observation', { complete: false, reasons: triggerReasons });
+      activity('reconcile', { ok: false, complete: false, reasons: triggerReasons });
+    }).finally(() => {
+      draining = null;
+      // One pass per macrotask, including trailing events and page continuation.
+      // This also closes the wake/finally race without an unbounded microtask loop.
+      schedule();
+    });
     return draining;
   }
-  const wake = AsyncResource.bind(function wake() {
-    if (closed) return;
-    if (draining) { dirty = true; return; }
-    if (!timer) timer = setTimeout(() => { timer = null; void drain(); }, debounceMs);
+  const allowedReasons = new Set(['startup', 'sdk', 'directory', 'periodic', 'retry', 'registration', 'continuation', 'manual']);
+  const wake = AsyncResource.bind(function wake(reason = 'manual') {
+    if (closed || halted) return;
+    const source = allowedReasons.has(reason) ? reason : 'manual';
+    const newSource = !reasons.has(source);
+    reasons.add(source);
+    if (newSource) activity('wake', { source });
+    schedule();
   });
-  const stopSDK = client.watchChanges(wake, { onError: cause => error(cause) });
+  const stopSDK = client.watchChanges(() => wake('sdk'), { onError: cause => error(cause, undefined, { scope: 'source' }) });
+  activity('watch-policy', { reconciliationVersion: 1, reconcileIntervalMs });
+  armSafety();
   const ready = drain();
   return {
     ready, wake,
     async close() {
       if (closed) { await draining; return; }
-      closed = true; clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(registrationTimer); stopSDK();
+      closed = true;
+      clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(registrationTimer); clearTimeout(safetyTimer);
+      reasons.clear(); stopSDK();
       for (const stop of directoryWatches.values()) stop();
       directoryWatches.clear(); await draining;
     },

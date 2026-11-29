@@ -31,7 +31,7 @@ The service backend currently supports macOS user LaunchAgents. Other platforms 
 ./node_modules/.bin/js-longrun --project /absolute/project service stop
 ```
 
-`install` writes a stopped deployment. `start` loads one persistent watcher and one periodic tick. Neither operation changes task controls. `--open-rounds true` permits the timer to open only already-enabled, eligible tasks through existing cadence/quota gates; its default is false. The watcher only collects. The timer is hourly by default, does not run immediately on load, and does not replay every missed interval after sleep.
+`install` writes a stopped deployment. `start` loads one persistent watcher and one periodic tick. Neither operation changes task controls. `--open-rounds true` permits the timer to open only already-enabled, eligible tasks through existing cadence/quota gates; its default is false. The watcher only collects. The business tick is hourly by default, does not run immediately on load, and does not replay every missed interval after sleep.
 
 Tasks can specify an interval of at least five minutes through `trigger.minIntervalMinutes` or `trigger.intervalMinutes`. Match the service check interval to the shortest required task cadence, for example `service install --interval-seconds 300 --open-rounds true` for five-minute checks. For an installed deployment, stop and reinstall through its existing wrapper with the saved options and the new check interval, then restore its authorized running intent. Task due times, quotas and active-run gates continue to control which checks open work. See [cadence configuration](operation.md#definitions-and-cadence).
 
@@ -58,10 +58,10 @@ import { runManagedWatcher, recordManagedTick } from 'js-longrun/service-runtime
 
 const watcher = await runManagedWatcher({
   projectRoot,
-  start({ onReady, onActivity, onError }) {
+  start({ onReady, onActivity, onError, reconcileIntervalMs }) {
     // Open the existing SDK observer here, after the project singleton is acquired.
     // Return a watcher with ready and close; close must also close that observer.
-    return startHostWatcher({ onReady, onActivity, onError });
+    return startHostWatcher({ onReady, onActivity, onError, reconcileIntervalMs });
   },
 });
 await watcher.ready; // resolves only after explicit successful onReady
@@ -81,17 +81,21 @@ const results = await recordManagedTick({
 
 `service status`, `service health` and `service logs` do not create directories, initialize an SDK runtime, collect results, run recovery, call models or send messages. Health uses longrun's own observations and, when available, the existing standalone public `js-superagent.createServiceManager().health()`. Older SDKs lacking that public API return dependency health as unavailable. Inspection never substitutes a temporary `createProjectAgent().init()`.
 
-The existing operational superagent adapter still calls `.init()` during authorized watching/collection; it is not a strictly read-only adapter. This release does not modify that interface or superagent itself.
+Watching now requires the public existing-state `js-superagent` observer and reuses it for all observations. Ordinary idle checks do not call `.init()`. A changed host fact or explicit command still goes through the authorized writer; a preview never bypasses final write validation. Missing observer capability fails explicitly. `WATCH_FAILED` and `WATCH_REOPEN_REQUIRED` keep the existing managed recovery path: drain and close, exit unsuccessfully, then let launchd restart. Silent event loss is covered by bounded reconciliation, not by restarting a healthy process.
+
+`service install --reconcile-interval-seconds 30` stores the watcher safety policy independently of `--interval-seconds` (the business tick). Both foreground `watch` and service installation accept integer seconds from 1 through 86400. SDK `reconcileIntervalMs` supports positive integer milliseconds up to one day. Managed startup passes the installed interval to the watcher and refuses an explicit conflicting value. A 1800-second business tick remains 1800 seconds. `nextCheckEstimate` continues to mean the business tick; `nextReconcileEstimate` and the observation policy describe watcher checks. Sleep/logout can delay both clocks; waking coalesces missed checks instead of replaying a burst.
 
 Health separates:
 
 - owned process and fresh heartbeat;
-- successful initial observation, ongoing checks and failures;
+- advisory event-source diagnostics, retained separately from successful periodic reads;
+- successful initial/full observation, trigger sources, partial progress and ongoing checks;
+- projection completion and its own diagnostic;
 - loaded timer, its latest completion/failure and an approximate next check;
 - existing task controls and waiting phases;
 - dependency health, with its own observation time.
 
-A live process alone is not ready. A heartbeat older than 30 seconds is stale. An ongoing watcher reconciliation exceeding five minutes is degraded even if the heartbeat remains fresh; idle waiting without an active check is normal. Missing periodic completion beyond two configured intervals plus a small grace period is reported overdue. These observations diagnose delays rather than force cancellation. A card submission, Worker completion, business settlement and derived-view refresh are separate facts.
+A live process alone is not ready. Heartbeats are written every five seconds and become stale after 30 seconds. Separately, complete observation defaults to every 30 seconds and becomes stale after `max(3 * reconcileIntervalMs, 30000)`, normally 90 seconds. Partial progress, page continuation and a running check do not refresh `lastSuccessfulReconcileAt`. A 90-second observation delay is not a cancellation or proof of a hung operation; the existing five-minute active-check budget separately adds `watch-check-overdue`. Event-source errors persist in `sourceError` until a new owned watcher lifecycle; a successful safety read cannot prove that a failed event source recovered. Health exposes this separately as `source.state: failed`. A source without an error is advisory, not proof that every native event was delivered. The existing fatal-source exit/restart path remains the only recovery mechanism. Projection failure is reported independently, so successful ticket reconciliation remains visible even if a derived view failed. Legacy observations without the new policy are explicitly unobserved. Missing business-tick completion beyond two configured intervals plus a small grace period is reported overdue. These observations diagnose delays rather than force cancellation. A card submission, Worker completion, business settlement and derived-view refresh are separate facts.
 
 Logs are bounded to approximately 5 MiB per stream, retaining a recent tail; active watcher maintenance and tick/start operations enforce that bound. Log reading returns a bounded tail and never follows a symlink. Historical execution evidence referenced by business records must not be treated as disposable logs.
 
