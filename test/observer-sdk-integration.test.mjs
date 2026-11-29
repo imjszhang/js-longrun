@@ -47,6 +47,10 @@ test('candidate observer reconciles another process with zero native events and 
   try {
     setup.configureCoordinator({ assessor: { driver: 'observation-fixture' }, routingMode: 'explicit' }, { expectedRevision: 0 });
     assert.equal(setup.coordinatorStatus().settings.routingMode, 'explicit');
+    setup.configureJobs({ paths: ['observation.json'], profiles: {
+      'fixture-command': { kind: 'command', version: '1', command: process.execPath,
+        args: ['-e', 'process.exit(0)'], environment: 'host', allowHostExecution: true, timeoutMs: 30000 },
+    }, limits: { backgroundTimeoutMs: 1800000, maxPreviewTtlMs: 60000 } }, { expectedRevision: 0 });
     await setup.prepareExecution(); ticket = setup.submit({ text: 'Isolated queued observation fixture', managedJobs: false, operatorNotifications: false }).id;
   }
   finally { await setup.stop(); setup.close(); }
@@ -72,7 +76,7 @@ test('candidate observer reconciles another process with zero native events and 
   assert.ok(sqlite);
   const monitor = new DatabaseSync(path.join(process.env.JS_SUPERAGENT_HOME, sqlite), { readOnly: true });
   t.after(() => monitor.close());
-  assert.equal(monitor.prepare('PRAGMA user_version').get().user_version, 16);
+  assert.equal(monitor.prepare('PRAGMA user_version').get().user_version, 17);
   const before = monitor.prepare('PRAGMA data_version').get().data_version, initialWriters = writerOpens, initialPasses = passes;
   await until(() => passes >= initialPasses + 3);
   assert.equal(readerOpens, 1); assert.equal(writerOpens, initialWriters);
