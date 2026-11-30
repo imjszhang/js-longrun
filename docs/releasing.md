@@ -1,6 +1,8 @@
 # Release preparation and publication
 
-**Current status:** `0.2.0-alpha.7` is published under `alpha`; historical `latest` remains `0.1.0-alpha.2`. The [publication record](#020-alpha7) identifies the exact source, successful workflow, verified registry package and retained release assets. Preparation commands below do not publish or change an installed service.
+Current candidate: `0.2.0-alpha.8`, with exact `js-superagent@0.18.0-alpha.0` integration. Only the peer range, observer integration expectation and documentation change; database schema 18 is owned by the SDK, while its material capability schema remains 15. Candidate checks and publication receipts are recorded when completed.
+
+**Previous published baseline:** `0.2.0-alpha.7` is published under `alpha`; historical `latest` remains `0.1.0-alpha.2`. The [publication record](#020-alpha7) identifies the exact source, successful workflow, verified registry package and retained release assets. Preparation commands below do not publish or change an installed service.
 
 The package is MIT licensed and requires Node 22.13+. Legacy task contracts support `js-superagent@^0.14.0-alpha.1`; the material contract additionally supports `^0.15.0-alpha.0` and requires version-1 material capabilities with schema 15. The optional host-facts protocol requires a version-1 host capability, available in `js-superagent@0.15.0-alpha.16`. Watcher sessions additionally require the public v1 project observer introduced in `js-superagent@0.15.0-alpha.21`; older peers remain usable for offline task commands but fail explicitly at watcher startup. Version 0.2.0-alpha.7 adds the ^0.17.0-alpha.0 peer range without changing task schedules or runtime code. Its observer integration also checks state schema 17 after public phased-job configuration; read-only reconciliation remains independent of routing and must not invoke a model. This is an early release, not a stable compatibility promise.
 
@@ -11,9 +13,9 @@ npm ci --ignore-scripts
 npm run release:prepare
 ```
 
-This validates metadata and lock consistency, runs unit/integration/CLI tests, checks a tarball in a fresh consumer, and creates `release/js-longrun-0.2.0-alpha.7.tgz` and `release/manifest.json`. The manifest records SHA-512 integrity, source commit and dirty status. Commit and push changes, then regenerate the final candidate and require `sourceDirty: false`. CI checks minimum Node 22.13 and Node 24. No preparation command publishes anything.
+This validates metadata and lock consistency, runs unit/integration/CLI tests, checks a tarball in a fresh consumer, and creates `release/js-longrun-0.2.0-alpha.8.tgz` and `release/manifest.json`. The manifest records SHA-512 integrity, source commit and dirty status. Commit and push changes, then regenerate the final candidate and require `sourceDirty: false`. CI checks minimum Node 22.13 and Node 24. No preparation command publishes anything.
 
-The locked development dependency remains the published 0.14.0-alpha.1 compatibility baseline. Also run the new-contract matrix against the exact published 0.17.0-alpha.0 SDK entrypoint installed in a temporary consumer:
+The locked development dependency remains the published 0.14.0-alpha.1 compatibility baseline. Also run the new-contract matrix against the exact 0.18.0-alpha.0 SDK entrypoint installed in a temporary consumer:
 
 ```sh
 JS_LONGRUN_MATERIAL_SDK=/absolute/consumer/node_modules/js-superagent/src/index.mjs \
@@ -23,6 +25,10 @@ JS_LONGRUN_MATERIAL_SDK=/absolute/consumer/node_modules/js-superagent/src/index.
 The fixture creates its own temporary `JS_SUPERAGENT_HOME`. It exercises frozen input despite later source edits, initial copy, same-contract workspace generation change, denied superagent artifact application, and longrun-only settlement with duplicate collection. The normal suite verifies rejection before round/budget mutation on unsupported hosts, unknown-submit ownership, missing evidence, out-of-scope outputs, review evidence and recoverable settlement. The candidate test skips when no SDK entrypoint is specified; a release must run it explicitly and record the exact tested package.
 
 For the host-context matrix, set `JS_LONGRUN_CONTEXT_SDK=/absolute/consumer/node_modules/js-superagent/src/index.mjs` and run the same integration test. This additionally requires host facts capabilities version 1 and verifies the immutable submission reference, active-task reconciliation and applied outcome bound to the correct domain and assignment while retaining the material restrictions. The default suite continues testing the published older peer and its explicit unavailable diagnostic. All fixtures use temporary state and fictional tasks; no real account, card or production ledger is needed for these checks.
+
+## 0.2.0-alpha.8 local candidate checks
+
+On 2026-11-30, the new SDK source matrix passed **213/213** tests with zero skips on Node 24.22.1 and minimum Node 22.13.0. Both `JS_LONGRUN_CONTEXT_SDK` and `JS_LONGRUN_OBSERVER_SDK` selected the 0.18.0-alpha.0 candidate. The locked development baseline passed **211** tests with its two documented opt-in integrations skipped. These are source-candidate checks; final archive, official registry, publication and deployment verification are separate stages.
 
 ## 0.2.0-alpha.7 historical candidate checks
 
@@ -52,7 +58,7 @@ This evidence covers offline compatibility and package preparation. It does not 
 
 All subsequent npm releases use GitHub trusted publishing, following the js-superagent release model. Do not run local npm publish or ask for per-release browser authorization. Do not fall back to long-lived npm tokens.
 
-Dispatch `gh workflow run publish.yml --ref main -f version=0.2.0-alpha.7` only for an authorized release. The macOS preparation job runs release checks; the separate Linux job publishes the verified archive with OIDC and provenance. It validates the clean workflow SHA, package/lock versions and archive integrity. Existing identical versions are verified without republishing; uncertain registry responses never trigger blind retries.
+Dispatch `gh workflow run publish.yml --ref main -f version=0.2.0-alpha.8` only for an authorized release. The macOS preparation job runs release checks; the separate Linux job publishes the verified archive with OIDC and provenance. It validates the clean workflow SHA, package/lock versions and archive integrity. Existing identical versions are verified without republishing; uncertain registry responses never trigger blind retries.
 
 The one-time npm binding is package `js-longrun`, repository `imjszhang/js-longrun`, workflow `publish.yml`, environment `npm`, with direct publish enabled. The GitHub environment allows only main, with no per-release reviewer or wait timer. Configuring this binding can require one-time account verification. Normal pushes do not publish.
 

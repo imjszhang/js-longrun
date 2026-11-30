@@ -4,6 +4,8 @@ Persistent, bounded rounds of work for a long-term project goal. js-longrun deci
 
 **Published alpha: [`0.2.0-alpha.7`](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.7).** This version adds the `0.17` SDK peer range while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Registry integrity, signed provenance and a clean consumer with `js-superagent@0.17.0-alpha.0` passed verification; see the [publication record](docs/releasing.md#020-alpha7).
 
+Current development candidate **0.2.0-alpha.8** adds the `0.18` SDK peer range and schema 18 observer validation. Publication and deployment are not yet established for this candidate.
+
 ## Responsibilities
 
 - **js-longrun:** task definitions, run cadence and limits, review/settlement evidence, immediate collection and scheduled reconciliation.

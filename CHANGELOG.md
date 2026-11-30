@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.8 — 2026-11-30
+
+- Accept the js-superagent `^0.18.0-alpha.0` peer range and verify its schema 18 observer using the existing public API.
+- Work-event context, notification diagnostics and migrations remain SDK responsibilities. No scheduler, cadence, reconciliation or settlement implementation changes.
+- Candidate checks, registry publication and deployment are recorded separately. The locked older development dependency remains unchanged.
+
 ## 0.2.0-alpha.7 — 2026-11-30 (published alpha)
 
 - Accept the js-superagent `^0.17.0-alpha.0` peer range and verify its schema 17 public observer after phased managed-job configuration.
