@@ -76,7 +76,7 @@ test('candidate observer reconciles another process with zero native events and 
   assert.ok(sqlite);
   const monitor = new DatabaseSync(path.join(process.env.JS_SUPERAGENT_HOME, sqlite), { readOnly: true });
   t.after(() => monitor.close());
-  assert.equal(monitor.prepare('PRAGMA user_version').get().user_version, 17);
+  assert.equal(monitor.prepare('PRAGMA user_version').get().user_version, 18);
   const before = monitor.prepare('PRAGMA data_version').get().data_version, initialWriters = writerOpens, initialPasses = passes;
   await until(() => passes >= initialPasses + 3);
   assert.equal(readerOpens, 1); assert.equal(writerOpens, initialWriters);
