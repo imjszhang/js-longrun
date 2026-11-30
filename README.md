@@ -2,9 +2,7 @@
 
 Persistent, bounded rounds of work for a long-term project goal. js-longrun decides when a task may run, freezes its inputs, submits work to js-superagent, verifies review evidence and applies results to the owning project.
 
-**Published alpha: [`0.2.0-alpha.7`](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.7).** This version adds the `0.17` SDK peer range while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Registry integrity, signed provenance and a clean consumer with `js-superagent@0.17.0-alpha.0` passed verification; see the [publication record](docs/releasing.md#020-alpha7).
-
-Current development candidate **0.2.0-alpha.8** adds the `0.18` SDK peer range and schema 18 observer validation. Publication and deployment are not yet established for this candidate.
+**Published alpha: [`0.2.0-alpha.8`](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.8).** This version adds the `0.18` SDK peer range and schema 18 observer validation while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Registry integrity, signed provenance and a clean consumer with `js-superagent@0.18.0-alpha.0` passed verification; see the [publication record](docs/releasing.md#020-alpha8). A consuming project's deployment and real channel delivery require separate verification.
 
 ## Responsibilities
 
@@ -25,12 +23,12 @@ npm run check
 npm pack
 
 # In the consuming project, install the published versions:
-npm install --save-exact js-longrun@0.2.0-alpha.7 js-superagent@0.17.0-alpha.0
+npm install --save-exact js-longrun@0.2.0-alpha.8 js-superagent@0.18.0-alpha.0
 ```
 
 The package's scripts are authoritative for release checks. Runtime consumers do not need to compile the package. Install optional channel dependencies in the consuming project if its js-superagent deployment needs them, such as the Feishu SDK.
 
-The peer range is `js-superagent@^0.14.0-alpha.1 || ^0.15.0-alpha.0 || ^0.16.0-alpha.0 || ^0.17.0-alpha.0`. Legacy tasks remain tested against published `0.14.0-alpha.1`. The frozen material contract requires material capabilities version 1 and schema 15; unsupported hosts reject it before starting or charging a round. The optional coordinator facts integration uses host facts capabilities version 1, introduced in `0.15.0-alpha.16`; older hosts retain ordinary task behavior and report this integration as unavailable. See [host integration](docs/integration.md) for explicit opt-in and compatibility tests. Updating source files alone does not update a running service.
+The peer range is `js-superagent@^0.14.0-alpha.1 || ^0.15.0-alpha.0 || ^0.16.0-alpha.0 || ^0.17.0-alpha.0 || ^0.18.0-alpha.0`. Legacy tasks remain tested against published `0.14.0-alpha.1`. The frozen material contract requires material capabilities version 1 and schema 15; unsupported hosts reject it before starting or charging a round. The optional coordinator facts integration uses host facts capabilities version 1, introduced in `0.15.0-alpha.16`; older hosts retain ordinary task behavior and report this integration as unavailable. See [host integration](docs/integration.md) for explicit opt-in and compatibility tests. Updating source files alone does not update a running service.
 
 ## Create a task without starting it
 

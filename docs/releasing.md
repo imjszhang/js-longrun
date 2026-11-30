@@ -1,8 +1,8 @@
 # Release preparation and publication
 
-Current candidate: `0.2.0-alpha.8`, with exact `js-superagent@0.18.0-alpha.0` integration. Only the peer range, observer integration expectation and documentation change; database schema 18 is owned by the SDK, while its material capability schema remains 15. Candidate checks and publication receipts are recorded when completed.
+Current published alpha: `0.2.0-alpha.8`, with exact `js-superagent@0.18.0-alpha.0` integration. Only the peer range, observer integration expectation and documentation change; database schema 18 is owned by the SDK, while its material capability schema remains 15. The [publication record](#020-alpha8) identifies the verified source, CI, original workflow artifact, signed registry provenance and retained release assets.
 
-**Previous published baseline:** `0.2.0-alpha.7` is published under `alpha`; historical `latest` remains `0.1.0-alpha.2`. The [publication record](#020-alpha7) identifies the exact source, successful workflow, verified registry package and retained release assets. Preparation commands below do not publish or change an installed service.
+At this release's verification, `alpha` pointed to `0.2.0-alpha.8` and historical `latest` remained `0.1.0-alpha.2`. The [previous 0.2.0-alpha.7 record](#020-alpha7) is retained below. Preparation commands do not publish or change an installed service; published packages do not establish a consuming project's deployment.
 
 The package is MIT licensed and requires Node 22.13+. Legacy task contracts support `js-superagent@^0.14.0-alpha.1`; the material contract additionally supports `^0.15.0-alpha.0` and requires version-1 material capabilities with schema 15. The optional host-facts protocol requires a version-1 host capability, available in `js-superagent@0.15.0-alpha.16`. Watcher sessions additionally require the public v1 project observer introduced in `js-superagent@0.15.0-alpha.21`; older peers remain usable for offline task commands but fail explicitly at watcher startup. Version 0.2.0-alpha.7 adds the ^0.17.0-alpha.0 peer range without changing task schedules or runtime code. Its observer integration also checks state schema 17 after public phased-job configuration; read-only reconciliation remains independent of routing and must not invoke a model. This is an early release, not a stable compatibility promise.
 
@@ -26,9 +26,9 @@ The fixture creates its own temporary `JS_SUPERAGENT_HOME`. It exercises frozen 
 
 For the host-context matrix, set `JS_LONGRUN_CONTEXT_SDK=/absolute/consumer/node_modules/js-superagent/src/index.mjs` and run the same integration test. This additionally requires host facts capabilities version 1 and verifies the immutable submission reference, active-task reconciliation and applied outcome bound to the correct domain and assignment while retaining the material restrictions. The default suite continues testing the published older peer and its explicit unavailable diagnostic. All fixtures use temporary state and fictional tasks; no real account, card or production ledger is needed for these checks.
 
-## 0.2.0-alpha.8 local candidate checks
+## 0.2.0-alpha.8 historical candidate checks
 
-On 2026-11-30, the new SDK source matrix passed **213/213** tests with zero skips on Node 24.22.1 and minimum Node 22.13.0. Both `JS_LONGRUN_CONTEXT_SDK` and `JS_LONGRUN_OBSERVER_SDK` selected the 0.18.0-alpha.0 candidate. The locked development baseline passed **211** tests with its two documented opt-in integrations skipped. These are source-candidate checks; final archive, official registry, publication and deployment verification are separate stages.
+On 2026-11-30, the new SDK source matrix passed **213/213** tests with zero skips on Node 24.22.1 and minimum Node 22.13.0. Both `JS_LONGRUN_CONTEXT_SDK` and `JS_LONGRUN_OBSERVER_SDK` selected the 0.18.0-alpha.0 candidate. The locked development baseline passed **211** tests with its two documented opt-in integrations skipped. These source-candidate checks are retained separately from the later [publication verification](#020-alpha8); a consuming project's deployment remains a separate stage.
 
 ## 0.2.0-alpha.7 historical candidate checks
 
@@ -96,3 +96,19 @@ The official workflow artifact, previously tested local archive, npm registry ar
 An isolated official-registry consumer passed `npm audit signatures --json --include-attestations`. Cryptographically verified provenance binds the package digest to the exact source commit and publish run above. It installed SDK `0.17.0-alpha.0` as longrun's single peer, passed public API/observer/CLI smoke checks, rejected a missing state directory and created no runtime state. At verification, `alpha` pointed to `0.2.0-alpha.7`; historical `latest` remained `0.1.0-alpha.2`.
 
 This release adds the SDK peer range and schema 17 observer coverage. Task cadence, service tick and reconciliation frequency remain unchanged. Package verification does not establish a consuming project's deployment or real channel delivery. This documentation commit follows publication and does not move the release tag or replace its assets.
+
+### 0.2.0-alpha.8
+
+Published on 2026-11-30 through [OIDC run 46340559209](https://github.com/imjszhang/js-longrun/actions/runs/46340559209), attempt 1, from clean main commit `1f8a7feabb88d29edf323fa6682fab0ba3452703`, merged by [PR #11](https://github.com/imjszhang/js-longrun/pull/11). [PR CI 46340334514](https://github.com/imjszhang/js-longrun/actions/runs/46340334514), [main CI 46340518425](https://github.com/imjszhang/js-longrun/actions/runs/46340518425) and [tag CI 46340966695](https://github.com/imjszhang/js-longrun/actions/runs/46340966695) passed the Ubuntu/macOS × Node 22.13.0/24 matrix, including integration against exact registry SDK `0.18.0-alpha.0` and package preparation. The single authorized OIDC run succeeded; verification did not dispatch another publication or run local `npm publish`.
+
+Official workflow artifact `15341583403` has ZIP SHA-256 `3292854251b1faac4e8a616ee5b08241fc18c5b9d1e1347bfde6d83e38a30108`. Its archive, the previously tested local archive, the npm registry archive and the [GitHub prerelease](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.8) archive are byte-identical:
+
+- Archive SHA-256: `b1907ea874fde805a0307066f9e53f203493f5ef849c30c0d495fc87cb092281`.
+- SHA-512 integrity: `sha512-8T+j4FLfnozD2jxHr0/hmWOc/dMSee9K2N0UyTLQPLDWBLskweJbDENQqTeC1UGJWlioAtSlwALKhk9gazyw3w==`.
+- Original `manifest.json` SHA-256: `8c9c1a8e5a33092a0d1ec9a2acd51e1703b43e72dc187d64f4b0ad1836325e2d`.
+
+The manifest records the publication source and `sourceDirty: false`; its `published: false` remains the original preparation-stage observation. The successful OIDC workflow and registry verification establish publication. Annotated tag `v0.2.0-alpha.8`, object `b07e2a1cd5ee9277a9451bfd727c912c3fb92216`, resolves to that source. GitHub Release `462845652` is a prerelease created with `latest=false`; its archive asset `810771964` and manifest asset `810771967` were independently downloaded and matched to the original workflow artifact.
+
+A fresh official-registry consumer on Node 24.22.1 with npm 11.19.1 passed `npm audit signatures --json --include-attestations`. Its cryptographically verified provenance identifies the exact archive, source and [publish invocation](https://github.com/imjszhang/js-longrun/actions/runs/46340559209/attempts/1). The consumer installed registry SDK `0.18.0-alpha.0` as longrun's single peer, confirmed public watcher capabilities, passed CLI version checks, rejected missing project state and created no runtime state. At verification, `alpha` pointed to `0.2.0-alpha.8`; historical `latest` remained `0.1.0-alpha.2`.
+
+This release adds the peer range and schema 18 observer coverage. Task cadence, scheduler, service tick, reconciliation and settlement implementations are unchanged. Publication and isolated consumer checks do not prove a deployed upgrade, real channel delivery or any business batch. This later documentation commit does not move the release tag, rebuild its published archive or replace the original release assets; earlier candidate and publication records remain historical evidence.
