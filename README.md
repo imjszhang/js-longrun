@@ -4,6 +4,8 @@ Persistent, bounded rounds of work for a long-term project goal. js-longrun deci
 
 **Published alpha: [`0.2.0-alpha.8`](https://github.com/imjszhang/js-longrun/releases/tag/v0.2.0-alpha.8).** This version adds the `0.18` SDK peer range and schema 18 observer validation while retaining the existing task cadence and report reconciliation behavior. Installing it does not enable tasks or start services. Existing task definitions and frozen runs remain compatible; historical records are not migrated. Registry integrity, signed provenance and a clean consumer with `js-superagent@0.18.0-alpha.0` passed verification; see the [publication record](docs/releasing.md#020-alpha8). A consuming project's deployment and real channel delivery require separate verification.
 
+Current release candidate **0.2.0-alpha.9** fixes macOS system-symlink and symlinked-parent `--runtime-home` canonicalization in `checkedPath`, exposes `entryArgs` in `service status`, deduplicates minimal launchd `PATH`, and adds end-to-end managed wrapper lifecycle coverage.
+
 ## Responsibilities
 
 - **js-longrun:** task definitions, run cadence and limits, review/settlement evidence, immediate collection and scheduled reconciliation.

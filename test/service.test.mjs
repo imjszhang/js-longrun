@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createLongrunServiceManager } from '../src/service.mjs';
-import { resolveRuntimeLayout, runManagedWatcher, recordManagedTick, readRuntimeJSON, writeRuntimeJSON } from '../src/service-runtime.mjs';
+import { resolveRuntimeLayout, ensureRuntime, checkedPath, runManagedWatcher, recordManagedTick, readRuntimeJSON, writeRuntimeJSON } from '../src/service-runtime.mjs';
 import { withLongrunLockSync } from '../src/lock.mjs';
 
 function fixture(t) {
@@ -420,4 +420,243 @@ test('a successful safety read preserves source failure independently of reconci
   assert.equal(report.observation.state, 'fresh'); assert.equal(report.projection.state, 'complete');
   assert.equal(report.source.state, 'failed'); assert.equal(report.source.error.code, 'WATCH_FAILED');
   assert.equal(report.healthy, false); assert.ok(report.reasons.includes('watch-source-failed'));
+});
+
+test('checkedPath and resolveRuntimeLayout canonicalize symlinked existing parents while rejecting symlinked leaves, broken links and escapes', t => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'longrun-symlink-')));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const projectRoot = path.join(scratch, 'project'); fs.mkdirSync(projectRoot);
+  const realParent = path.join(scratch, 'real-parent'); fs.mkdirSync(realParent);
+  const linkParent = path.join(scratch, 'link-parent'); fs.symlinkSync(realParent, linkParent);
+
+  const nonExistentViaLink = path.join(linkParent, 'nested', 'runtime-home');
+  const layoutBefore = resolveRuntimeLayout({ projectRoot, runtimeHome: nonExistentViaLink });
+  assert.equal(layoutBefore.runtimeHome, path.join(realParent, 'nested', 'runtime-home'));
+  assert.equal(fs.existsSync(path.join(realParent, 'nested')), false, 'pure layout resolution must not create directories');
+
+  ensureRuntime(layoutBefore);
+  assert.equal(resolveRuntimeLayout({ projectRoot, runtimeHome: nonExistentViaLink }).runtimeHome, layoutBefore.runtimeHome);
+  assert.equal(resolveRuntimeLayout({ projectRoot, runtimeHome: layoutBefore.runtimeHome }).runtimeHome, layoutBefore.runtimeHome);
+
+  const existingReal = path.join(realParent, 'existing-home'); fs.mkdirSync(existingReal);
+  assert.equal(checkedPath(path.join(linkParent, 'existing-home'), { directory: true, canonicalizeParent: true }), existingReal);
+
+  const leafSymlink = path.join(realParent, 'leaf-link'); fs.symlinkSync(existingReal, leafSymlink);
+  assert.throws(() => resolveRuntimeLayout({ projectRoot, runtimeHome: leafSymlink }), { code: 'LONGRUN_UNSAFE_PATH' });
+  assert.throws(() => checkedPath(leafSymlink, { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  const brokenLink = path.join(realParent, 'broken-link'); fs.symlinkSync(path.join(scratch, 'missing-target'), brokenLink);
+  assert.throws(() => resolveRuntimeLayout({ projectRoot, runtimeHome: brokenLink }), { code: 'LONGRUN_UNSAFE_PATH' });
+  assert.throws(() => resolveRuntimeLayout({ projectRoot, runtimeHome: path.join(brokenLink, 'child') }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  const loopA = path.join(realParent, 'loop-a'), loopB = path.join(realParent, 'loop-b');
+  fs.symlinkSync(loopB, loopA); fs.symlinkSync(loopA, loopB);
+  assert.throws(() => checkedPath(loopA, { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+  assert.throws(() => checkedPath(path.join(loopA, 'child'), { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  const regular = path.join(realParent, 'plain-file'); fs.writeFileSync(regular, 'x');
+  assert.throws(() => checkedPath(regular, { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+  assert.throws(() => checkedPath(path.join(regular, 'child'), { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  const escapedProject = path.join(scratch, 'project-escape'); fs.mkdirSync(escapedProject);
+  const linkToProject = path.join(scratch, 'link-to-project'); fs.symlinkSync(escapedProject, linkToProject);
+  assert.throws(() => resolveRuntimeLayout({ projectRoot: escapedProject, runtimeHome: path.join(linkToProject, 'inside-runtime') }), { code: 'LONGRUN_RUNTIME_CONFLICT' });
+
+  const symlinkedWorkingProject = path.join(scratch, 'project-sym-working'); fs.mkdirSync(symlinkedWorkingProject);
+  fs.symlinkSync(realParent, path.join(symlinkedWorkingProject, 'working'));
+  assert.throws(() => resolveRuntimeLayout({ projectRoot: symlinkedWorkingProject, runtimeHome: existingReal }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  const symlinkedSubdirHome = path.join(realParent, 'home-with-symlink-projects'); fs.mkdirSync(symlinkedSubdirHome);
+  fs.symlinkSync(existingReal, path.join(symlinkedSubdirHome, 'projects'));
+  assert.throws(() => resolveRuntimeLayout({ projectRoot: escapedProject, runtimeHome: symlinkedSubdirHome }), { code: 'LONGRUN_UNSAFE_PATH' });
+
+  if (process.platform === 'darwin') {
+    const rawTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'longrun-darwin-raw-'));
+    t.after(() => fs.rmSync(rawTmp, { recursive: true, force: true }));
+    const canonicalTmp = fs.realpathSync(rawTmp);
+    assert.equal(checkedPath(path.join(rawTmp, 'future', 'record.json')), path.join(canonicalTmp, 'future', 'record.json'));
+    assert.equal(checkedPath('/tmp/longrun-prefix-check', { directory: true }), '/private/tmp/longrun-prefix-check');
+    assert.throws(() => checkedPath('/tmp', { directory: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+    assert.throws(() => checkedPath('/tmp', { directory: true, canonicalizeParent: true }), { code: 'LONGRUN_UNSAFE_PATH' });
+    const darwinLayout = resolveRuntimeLayout({ projectRoot: escapedProject, runtimeHome: path.join(rawTmp, 'custom-home') });
+    assert.equal(darwinLayout.runtimeHome, path.join(canonicalTmp, 'custom-home'));
+  }
+});
+
+test('managed wrapper with --entrypoint and --entry-args runs full install/start/tick/status/health/logs/restart/stop/uninstall lifecycle', async t => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'longrun-wrapper-')));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const projectRoot = path.join(scratch, 'project'); fs.mkdirSync(projectRoot);
+  const realHomeParent = path.join(scratch, 'real-home-parent'); fs.mkdirSync(realHomeParent);
+  const linkHomeParent = path.join(scratch, 'link-home-parent'); fs.symlinkSync(realHomeParent, linkHomeParent);
+  const runtimeHome = path.join(linkHomeParent, 'longrun-home');
+  const launchAgentsDir = path.join(linkHomeParent, 'LaunchAgents');
+  const tracePath = path.join(scratch, 'wrapper-trace.jsonl');
+  const bindingFile = path.join(projectRoot, 'components.json');
+  fs.writeFileSync(bindingFile, JSON.stringify({ schemaVersion: 1, bound: true }) + '\n');
+
+  const runtimeModule = new URL('../src/service-runtime.mjs', import.meta.url).href;
+  const wrapperPath = path.join(projectRoot, 'managed-wrapper.mjs');
+  fs.writeFileSync(wrapperPath, `import fs from 'node:fs';
+import { runManagedWatcher, recordManagedTick } from ${JSON.stringify(runtimeModule)};
+const binding = JSON.parse(fs.readFileSync(${JSON.stringify(bindingFile)}, 'utf8'));
+if (!binding.bound) throw new Error('Component binding invalid');
+const args = process.argv.slice(2);
+const projectIndex = args.indexOf('--project');
+const root = projectIndex >= 0 ? args[projectIndex + 1] : null;
+const command = args.at(-1);
+fs.appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify({
+  pid: process.pid, args, command, root,
+  JS_LONGRUN_HOME: process.env.JS_LONGRUN_HOME ?? null,
+  JS_LONGRUN_SERVICE_ID: process.env.JS_LONGRUN_SERVICE_ID ?? null,
+  LONGRUN_OPEN_ROUNDS: process.env.LONGRUN_OPEN_ROUNDS ?? null,
+  PATH: process.env.PATH ?? null,
+}) + '\\n');
+if (command === 'tick') {
+  await recordManagedTick({ projectRoot: root, run: async () => [{ taskId: 'demo', action: 'noop' }] });
+  console.log('wrapper-tick-ok');
+} else if (command === 'watch') {
+  let keepAlive = setInterval(() => {}, 1000);
+  const watcher = await runManagedWatcher({
+    projectRoot: root,
+    start: ({ onReady, onActivity, reconcileIntervalMs }) => {
+      onActivity({ kind: 'watch-policy', reconciliationVersion: 1, reconcileIntervalMs });
+      onActivity({ kind: 'checking', reasons: ['startup'] });
+      onActivity({ kind: 'observation', complete: true });
+      onActivity({ kind: 'projection', complete: true });
+      onActivity({ kind: 'reconcile', ok: true, complete: true });
+      onReady();
+      return { ready: Promise.resolve(), close: async () => { clearInterval(keepAlive); } };
+    },
+  });
+  const shutdown = () => { void watcher.close(); };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  await watcher.ready;
+  console.log('wrapper-watch-ready');
+} else {
+  throw new Error('Unexpected command: ' + command);
+}
+`);
+
+  function parsePlist(text) {
+    const label = /<key>Label<\/key><string>([^<]+)<\/string>/.exec(text)[1];
+    const cwd = /<key>WorkingDirectory<\/key><string>([^<]+)<\/string>/.exec(text)[1];
+    const stdoutPath = /<key>StandardOutPath<\/key><string>([^<]+)<\/string>/.exec(text)[1];
+    const stderrPath = /<key>StandardErrorPath<\/key><string>([^<]+)<\/string>/.exec(text)[1];
+    const argsXml = /<key>ProgramArguments<\/key><array>([\s\S]*?)<\/array>/.exec(text)[1];
+    const programArgs = [...argsXml.matchAll(/<string>([^<]*)<\/string>/g)].map(m => m[1]);
+    const envXml = /<key>EnvironmentVariables<\/key><dict>([\s\S]*?)<\/dict>/.exec(text)[1];
+    const env = Object.fromEntries([...envXml.matchAll(/<key>([^<]+)<\/key><string>([^<]*)<\/string>/g)].map(m => [m[1], m[2]]));
+    return { label, cwd, stdoutPath, stderrPath, programArgs, env };
+  }
+
+  const jobs = new Map(), children = [];
+  t.after(() => { for (const child of children) { if (child.exitCode === null) child.kill('SIGKILL'); } });
+  const dependencies = {
+    platform: 'darwin', uid: process.getuid?.() ?? 501,
+    superagent: { createServiceManager: () => ({ health: () => ({ state: 'healthy', healthy: true }) }) },
+    runLaunchctl(args) {
+      const action = args[0], label = args[1]?.split('/').at(-1);
+      if (action === 'print') {
+        const job = jobs.get(label);
+        if (!job) return { status: 113, stderr: 'Could not find service' };
+        const runningPid = job.child && job.child.exitCode === null && job.child.signalCode === null ? job.child.pid : null;
+        return { status: 0, stdout: runningPid ? `pid = ${runningPid}\n` : 'state = waiting\n' };
+      }
+      if (action === 'bootstrap') {
+        const parsed = parsePlist(fs.readFileSync(args[2], 'utf8'));
+        if (parsed.label.endsWith('.watch')) {
+          const out = fs.openSync(parsed.stdoutPath, 'a'), err = fs.openSync(parsed.stderrPath, 'a');
+          const child = spawn(parsed.programArgs[0], parsed.programArgs.slice(1), { cwd: parsed.cwd, env: parsed.env, stdio: ['ignore', out, err] });
+          fs.closeSync(out); fs.closeSync(err);
+          children.push(child);
+          jobs.set(parsed.label, { parsed, child });
+        } else {
+          jobs.set(parsed.label, { parsed, child: null });
+        }
+      }
+      if (action === 'bootout') jobs.delete(label);
+      return { status: 0, stdout: '' };
+    },
+  };
+
+  const manager = createLongrunServiceManager({
+    projectRoot, runtimeHome, launchAgentsDir,
+    entrypoint: wrapperPath, entryArgs: ['--project', projectRoot],
+    intervalSeconds: 300, reconcileIntervalSeconds: 15, openRounds: true, timeoutMs: 10_000,
+  }, dependencies);
+
+  const installed = await manager.install();
+  assert.equal(installed.installed, true);
+  assert.equal(installed.intent, 'stopped');
+  assert.equal(installed.entrypoint, wrapperPath);
+  assert.deepEqual(installed.entryArgs, ['--project', projectRoot]);
+  assert.equal(installed.configurationMatches, true);
+  assert.equal(manager.layout.runtimeHome, path.join(realHomeParent, 'longrun-home'));
+
+  const manifest = readRuntimeJSON(manager.layout.manifestPath);
+  assert.equal(manifest.entrypoint, wrapperPath);
+  assert.deepEqual(manifest.entryArgs, ['--project', projectRoot]);
+  assert.equal(manifest.runtimeHome, path.join(realHomeParent, 'longrun-home'));
+  assert.ok(manifest.environment.PATH.startsWith(`${path.dirname(manifest.nodePath)}:`));
+  assert.equal(new Set(manifest.environment.PATH.split(':')).size, manifest.environment.PATH.split(':').length);
+
+  const watchPlist = parsePlist(fs.readFileSync(installed.plistPaths.watch, 'utf8'));
+  const tickPlist = parsePlist(fs.readFileSync(installed.plistPaths.tick, 'utf8'));
+  assert.deepEqual(watchPlist.programArgs, [manifest.nodePath, wrapperPath, '--project', projectRoot, 'watch']);
+  assert.deepEqual(tickPlist.programArgs, [manifest.nodePath, wrapperPath, '--project', projectRoot, 'tick']);
+  assert.equal(watchPlist.env.JS_LONGRUN_HOME, manifest.runtimeHome);
+  assert.equal(watchPlist.env.JS_LONGRUN_SERVICE_ID, manifest.installId);
+  assert.equal(watchPlist.env.LONGRUN_OPEN_ROUNDS, '0');
+  assert.equal(tickPlist.env.JS_LONGRUN_HOME, manifest.runtimeHome);
+  assert.equal(tickPlist.env.JS_LONGRUN_SERVICE_ID, manifest.installId);
+  assert.equal(tickPlist.env.LONGRUN_OPEN_ROUNDS, '1');
+
+  const started = await manager.start();
+  assert.equal(started.watch.process, 'alive');
+  assert.equal(started.watch.observation.phase, 'ready');
+  assert.equal(started.watch.pid, started.watch.observation.pid);
+
+  const tickOut = fs.openSync(tickPlist.stdoutPath, 'a'), tickErr = fs.openSync(tickPlist.stderrPath, 'a');
+  const tickRun = spawnSync(tickPlist.programArgs[0], tickPlist.programArgs.slice(1), {
+    cwd: tickPlist.cwd, env: tickPlist.env, stdio: ['ignore', tickOut, tickErr], timeout: 10_000,
+  });
+  fs.closeSync(tickOut); fs.closeSync(tickErr);
+  assert.equal(tickRun.status, 0);
+
+  const health = await manager.health();
+  assert.equal(health.healthy, true, JSON.stringify(health.reasons));
+  assert.equal(health.configurationMatches, true);
+  assert.equal(health.tick.observation.phase, 'completed');
+  assert.equal(health.observation.reconcileIntervalMs, 15_000);
+  assert.match(manager.logs({ component: 'watch', stream: 'stdout' }).text, /wrapper-watch-ready/);
+  assert.match(manager.logs({ component: 'tick', stream: 'stdout' }).text, /wrapper-tick-ok/);
+
+  const restarted = await manager.restart();
+  assert.equal(restarted.watch.process, 'alive');
+  assert.equal(restarted.watch.observation.phase, 'ready');
+  assert.notEqual(restarted.watch.pid, started.watch.pid);
+
+  const stopped = await manager.stop();
+  assert.equal(stopped.intent, 'stopped');
+  assert.equal(stopped.watch.loaded, false);
+  assert.equal(stopped.tick.loaded, false);
+  assert.notEqual(stopped.watch.process, 'alive');
+
+  fs.appendFileSync(wrapperPath, '// edited\n');
+  assert.equal(manager.status().configurationMatches, false);
+  await assert.rejects(manager.start(), { code: 'LONGRUN_INSTALLATION_CHANGED' });
+
+  const uninstalled = await manager.uninstall();
+  assert.equal(uninstalled.installed, false);
+  assert.equal(fs.existsSync(installed.plistPaths.watch), false);
+  assert.equal(fs.existsSync(installed.plistPaths.tick), false);
+  assert.equal(fs.existsSync(manager.layout.manifestPath), false);
+  assert.equal(fs.existsSync(manager.layout.bindingPath), true);
+
+  const trace = fs.readFileSync(tracePath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(trace.filter(row => row.command === 'watch').length, 2);
+  assert.equal(trace.filter(row => row.command === 'tick').length, 1);
+  assert.ok(trace.every(row => row.JS_LONGRUN_HOME === manifest.runtimeHome && row.JS_LONGRUN_SERVICE_ID === manifest.installId));
 });

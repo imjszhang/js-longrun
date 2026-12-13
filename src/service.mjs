@@ -39,7 +39,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
   const uid = dependencies.uid ?? process.getuid?.();
   const domain = `gui/${uid}`;
   const labels = { watch: `io.js-longrun.${layout.key}.watch`, tick: `io.js-longrun.${layout.key}.tick` };
-  const launchAgentsDir = path.resolve(options.launchAgentsDir ?? path.join(os.homedir(), 'Library/LaunchAgents'));
+  const launchAgentsDir = checkedPath(options.launchAgentsDir ?? path.join(os.homedir(), 'Library/LaunchAgents'), { directory: true, canonicalizeParent: true });
   const paths = Object.fromEntries(Object.entries(labels).map(([kind, label]) => [kind, path.join(launchAgentsDir, `${label}.plist`)]));
   const runner = dependencies.runLaunchctl ?? launchctlRunner;
   const probe = dependencies.processIdentity ?? processIdentity;
@@ -120,7 +120,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     return { schemaVersion: 1, installed: !!value, intent: value?.intent ?? 'uninstalled', projectRoot: layout.projectRoot,
       runtimeDir: layout.runtimeDir, packageVersion, installedVersion: value?.packageVersion ?? null,
       tasksDir: currentTasksDir, installedTasksDir: value?.tasksDir ?? null, configurationMatches: !value || (currentTasksDir === value.tasksDir && entryMatches),
-      entrypoint: value?.entrypoint ?? null, intervalSeconds: value?.intervalSeconds ?? null, reconcileIntervalSeconds: value ? reconcileSeconds(value.reconcileIntervalSeconds) : null, openRounds: value?.openRounds ?? false,
+      entrypoint: value?.entrypoint ?? null, entryArgs: value?.entryArgs ?? null, intervalSeconds: value?.intervalSeconds ?? null, reconcileIntervalSeconds: value ? reconcileSeconds(value.reconcileIntervalSeconds) : null, openRounds: value?.openRounds ?? false,
       labels, plistPaths: paths, observedAt: new Date(now()).toISOString(),
       watch: { ...watch, process: watchOwner.state, runId: watchOwner.owner?.runId ?? null, observation: watchObservation },
       tick: { ...tick, process: tickOwner.state, runId: tickOwner.owner?.runId ?? null, observation: tickObservation },
@@ -191,10 +191,12 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     const intervalSeconds = options.intervalSeconds ?? 3600;
     if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 31_536_000) throw new Error('intervalSeconds must be an integer between 1 and 31536000');
     const reconcileIntervalSeconds = reconcileSeconds(options.reconcileIntervalSeconds);
-    const entryArgs = options.entryArgs ?? ['--project', layout.projectRoot];
-    if (!Array.isArray(entryArgs) || entryArgs.some(value => typeof value !== 'string' || value.includes('\0'))) throw new Error('entryArgs must be an array of strings');
+    const rawEntryArgs = options.entryArgs ?? ['--project', layout.projectRoot];
+    if (!Array.isArray(rawEntryArgs) || rawEntryArgs.some(value => typeof value !== 'string' || value.includes('\0'))) throw new Error('entryArgs must be an array of strings');
+    const entryArgs = [...rawEntryArgs];
     if (options.openRounds !== undefined && typeof options.openRounds !== 'boolean') throw new Error('openRounds must be a boolean');
-    const environment = { PATH: `${path.dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`, ...options.environment };
+    const defaultPath = [...new Set([path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(':');
+    const environment = { PATH: defaultPath, ...options.environment };
     for (const [key, value] of Object.entries(environment)) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /^(?:JS_)?LONGRUN_|TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL/i.test(key) || typeof value !== 'string' || value.includes('\0')) throw new Error('Use explicit non-secret environment settings; service ownership variables are reserved');
     }

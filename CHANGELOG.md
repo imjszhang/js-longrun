@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.9 — 2026-12-13
+
+- Canonicalize existing parent/system-symlink prefixes (such as macOS `/var/...`, `/tmp/...`, and `/etc/...`) in `checkedPath`, `resolveRuntimeLayout`, and service `launchAgentsDir` resolution while continuing to reject symlinked leaf targets, broken symlinks, symlinked runtime/project internals, and path-escape attacks.
+- Expose `entryArgs` in `service status`, deduplicate the minimal launchd `PATH` around `node`'s bin directory, and allow optional `defaults` in `runCli` for managed host wrappers.
+- Add end-to-end regression coverage for symlinked `--runtime-home` paths and real managed-wrapper `--entrypoint` / `--entry-args` lifecycle execution (`install`, `start`, `tick`, `status`, `health`, `logs`, `restart`, `stop`, `uninstall`).
+
 ## 0.2.0-alpha.8 — 2026-11-30
 
 - Accept the js-superagent `^0.18.0-alpha.0` peer range and verify its schema 18 observer using the existing public API.

@@ -12,19 +12,79 @@ const activeRuntimeConnections = new Set();
 
 export function serviceError(code, message) { return Object.assign(new Error(message), { code }); }
 
+function unsafePath(message = 'Runtime paths must use regular files and real directories') {
+  return serviceError('LONGRUN_UNSAFE_PATH', message);
+}
+
+function canonicalizeSystemPrefix(absolute) {
+  if (process.platform !== 'darwin') return absolute;
+  for (const prefix of ['/var', '/tmp', '/etc']) {
+    if (!absolute.startsWith(`${prefix}/`)) continue;
+    let stat;
+    try { stat = fs.lstatSync(prefix); } catch { continue; }
+    if (!stat.isSymbolicLink() || stat.uid !== 0) continue;
+    let real;
+    try { real = fs.realpathSync(prefix); } catch { continue; }
+    if (real === `/private${prefix}`) return `${real}${absolute.slice(prefix.length)}`;
+  }
+  return absolute;
+}
+
+function canonicalizeExistingParent(absolute, { directory }) {
+  let stat;
+  try { stat = fs.lstatSync(absolute); }
+  catch (error) {
+    if (error.code === 'ENOTDIR' || error.code === 'ELOOP') throw unsafePath();
+    if (error.code !== 'ENOENT') throw error;
+    let current = path.dirname(absolute);
+    const tail = [path.basename(absolute)];
+    while (true) {
+      try { fs.lstatSync(current); break; }
+      catch (ancestorError) {
+        if (ancestorError.code === 'ENOTDIR' || ancestorError.code === 'ELOOP') throw unsafePath();
+        if (ancestorError.code !== 'ENOENT') throw ancestorError;
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        tail.unshift(path.basename(current));
+        current = parent;
+      }
+    }
+    let realAncestor;
+    try { realAncestor = fs.realpathSync(current); }
+    catch (ancestorError) {
+      if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes(ancestorError.code)) throw unsafePath();
+      throw ancestorError;
+    }
+    if (!fs.statSync(realAncestor).isDirectory()) throw unsafePath();
+    return path.join(realAncestor, ...tail);
+  }
+  if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())) throw unsafePath();
+  const parent = path.dirname(absolute);
+  if (parent === absolute) return absolute;
+  return path.join(fs.realpathSync(parent), path.basename(absolute));
+}
+
 /** Reject links and non-directory parents before opening control files. */
-export function checkedPath(file, { directory = false, allowHardLinks = false } = {}) {
-  const absolute = path.resolve(file), parsed = path.parse(absolute);
+export function checkedPath(file, { directory = false, allowHardLinks = false, canonicalizeParent = false } = {}) {
+  let absolute = canonicalizeSystemPrefix(path.resolve(file));
+  if (canonicalizeParent) absolute = canonicalizeExistingParent(absolute, { directory });
+  const parsed = path.parse(absolute);
+  const parts = absolute.slice(parsed.root.length).split(path.sep).filter(Boolean);
   let current = parsed.root;
-  for (const part of absolute.slice(parsed.root.length).split(path.sep)) {
+  if (!parts.length) {
+    const stat = fs.lstatSync(current);
+    if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())) throw unsafePath();
+    return absolute;
+  }
+  for (const part of parts) {
     current = path.join(current, part);
     let stat;
     try { stat = fs.lstatSync(current); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     const final = current === absolute;
     if (stat.isSymbolicLink() || ((!final || directory) && !stat.isDirectory()) || (final && !directory && !stat.isFile())) {
-      throw serviceError('LONGRUN_UNSAFE_PATH', 'Runtime paths must use regular files and real directories');
+      throw unsafePath();
     }
-    if (final && !directory && !allowHardLinks && stat.nlink !== 1) throw serviceError('LONGRUN_UNSAFE_PATH', 'Runtime files must not be hard-linked');
+    if (final && !directory && !allowHardLinks && stat.nlink !== 1) throw unsafePath('Runtime files must not be hard-linked');
   }
   return absolute;
 }
@@ -59,8 +119,7 @@ export function resolveRuntimeLayout({ projectRoot, runtimeHome = process.env.JS
   if (binding && (binding.schemaVersion !== 1 || binding.projectRoot !== root || binding.key !== key || !path.isAbsolute(binding.runtimeHome ?? ''))) {
     throw serviceError('LONGRUN_RUNTIME_CONFLICT', 'Runtime binding does not belong to this project');
   }
-  const home = path.resolve(runtimeHome ?? binding?.runtimeHome ?? path.join(os.homedir(), '.js-longrun'));
-  checkedPath(home, { directory: true });
+  const home = checkedPath(runtimeHome ?? binding?.runtimeHome ?? path.join(os.homedir(), '.js-longrun'), { directory: true, canonicalizeParent: true });
   const runtimeDir = path.join(home, 'projects', key);
   if (binding && (binding.runtimeHome !== home || binding.runtimeDir !== runtimeDir)) {
     throw serviceError('LONGRUN_RUNTIME_CONFLICT', 'Changing runtime home requires a stopped, explicit migration');

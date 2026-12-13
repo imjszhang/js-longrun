@@ -172,12 +172,12 @@ async function handleCommand({ root, command, taskId, explicitTask = !!taskId, f
   return true;
 }
 
-export async function runCli(argv = process.argv.slice(2)) {
+export async function runCli(argv = process.argv.slice(2), defaults = {}) {
   if (!argv.length || argv.length === 1 && ['--help', '-h', 'help'].includes(argv[0])) { process.stdout.write(HELP); return; }
   if (argv.length === 1 && ['--version', '-v'].includes(argv[0])) {
     const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     process.stdout.write(`${manifest.version}\n`); return;
   }
   const options = parseArguments(argv);
-  if (!await handleGenericCommand(options)) throw new Error(`Unknown command: ${options.command}`);
+  if (!await handleGenericCommand({ ...defaults, ...options })) throw new Error(`Unknown command: ${options.command}`);
 }

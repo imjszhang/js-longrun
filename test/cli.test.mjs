@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { parseArguments, handleGenericCommand } from '../src/cli.mjs';
+import { parseArguments, handleGenericCommand, runCli } from '../src/cli.mjs';
 
 const cli = fileURLToPath(new URL('../bin/js-longrun.mjs', import.meta.url));
 const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
@@ -152,4 +152,36 @@ test('CLI persists reconciliation seconds separately and rejects watch interval 
     dependencies: { watchServiceClient() { assert.fail('invalid options must not open a client'); }, runManagedWatcher() { assert.fail('invalid options must not acquire ownership'); } },
   }), /reconcileIntervalSeconds/);
   await assert.rejects(handleGenericCommand({ ...parseArguments(['service', 'status', '--reconcile-interval-seconds', '30'], root) }), /only supported by service install/);
+});
+
+test('CLI service install passes --entrypoint, --entry-args and symlinked --runtime-home cleanly and runCli accepts wrapper defaults', async t => {
+  const f = fixture(t);
+  const realParent = path.join(f.root, '..', `${path.basename(f.root)}-real-parent`); fs.mkdirSync(realParent);
+  const linkParent = path.join(f.root, '..', `${path.basename(f.root)}-link-parent`); fs.symlinkSync(realParent, linkParent);
+  t.after(() => { fs.rmSync(realParent, { recursive: true, force: true }); fs.rmSync(linkParent, { recursive: true, force: true }); });
+  const symlinkedHome = path.join(linkParent, 'custom-runtime');
+  const status = JSON.parse(ok(f.run('--project', f.root, 'service', 'status', '--runtime-home', symlinkedHome)));
+  assert.equal(status.installed, false);
+  assert.ok(status.runtimeDir.startsWith(path.join(realParent, 'custom-runtime', 'projects') + path.sep));
+
+  const wrapper = path.join(f.root, 'wrapper.mjs');
+  let captured;
+  await handleGenericCommand({
+    ...parseArguments(['--project', f.root, 'service', 'install', '--entrypoint', wrapper, '--entry-args', JSON.stringify(['--project', f.root]), '--runtime-home', symlinkedHome], f.unrelated),
+    print() {},
+    dependencies: { createLongrunServiceManager(options) { captured = options; return { install: async () => ({ installed: true }) }; } },
+  });
+  assert.equal(captured.projectRoot, f.root);
+  assert.equal(captured.entrypoint, wrapper);
+  assert.deepEqual(captured.entryArgs, ['--project', f.root]);
+  assert.equal(captured.runtimeHome, symlinkedHome);
+
+  let defaulted;
+  await runCli(['--project', f.root, 'service', 'status'], {
+    serviceOptions: { entrypoint: wrapper, entryArgs: ['--project', f.root] },
+    print() {},
+    dependencies: { createLongrunServiceManager(options) { defaulted = options; return { status: () => ({ installed: false }) }; } },
+  });
+  assert.equal(defaulted.entrypoint, wrapper);
+  assert.deepEqual(defaulted.entryArgs, ['--project', f.root]);
 });
