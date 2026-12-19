@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-alpha.10 — 2026-12-19
+
+- Honor the optional private JS Mesh interpreter pin when installing a background service. Reject conflicting Node paths, unsafe pins and drifted launch environments before start or restart.
+- Keep stop and uninstall available for recovery. Unenrolled projects retain normal runtime selection. No changes to project data, schema or schedules.
+
 ## 0.2.0-alpha.9 — 2026-12-13
 
 - Canonicalize existing parent/system-symlink prefixes (such as macOS `/var/...`, `/tmp/...`, and `/etc/...`) in `checkedPath`, `resolveRuntimeLayout`, and service `launchAgentsDir` resolution while continuing to reject symlinked leaf targets, broken symlinks, symlinked runtime/project internals, and path-escape attacks.

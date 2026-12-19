@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { listTasks, loadState } from './core/definitions.mjs';
 import { resolveLayout } from './layout.mjs';
 import { reconcileSeconds, reconcileFreshnessMs } from './watch-policy.mjs';
+import { meshServiceNode } from './mesh-service-node.mjs';
 import { resolveRuntimeLayout, checkedPath, readRuntimeJSON, writeRuntimeJSON, ensureRuntime, acquireRuntimeLock,
   processIdentity, ownerState, serviceError, runtimeLogPaths, boundRuntimeLogs } from './service-runtime.mjs';
 
@@ -186,7 +187,8 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
   }
   function installationPlan() {
     const entrypoint = fs.realpathSync(path.resolve(options.entrypoint ?? fileURLToPath(new URL('../bin/js-longrun.mjs', import.meta.url))));
-    const nodePath = fs.realpathSync(path.resolve(options.nodePath ?? process.execPath));
+    const selectedNode = meshServiceNode(layout.projectRoot, options.nodePath, options.environment?.PATH);
+    const nodePath = fs.realpathSync(path.resolve(selectedNode ?? options.nodePath ?? process.execPath));
     regularFile(entrypoint); regularFile(nodePath);
     const intervalSeconds = options.intervalSeconds ?? 3600;
     if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 31_536_000) throw new Error('intervalSeconds must be an integer between 1 and 31536000');
@@ -197,6 +199,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
     if (options.openRounds !== undefined && typeof options.openRounds !== 'boolean') throw new Error('openRounds must be a boolean');
     const defaultPath = [...new Set([path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(':');
     const environment = { PATH: defaultPath, ...options.environment };
+    if (selectedNode) meshServiceNode(layout.projectRoot, nodePath, environment.PATH ?? '');
     for (const [key, value] of Object.entries(environment)) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /^(?:JS_)?LONGRUN_|TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL/i.test(key) || typeof value !== 'string' || value.includes('\0')) throw new Error('Use explicit non-secret environment settings; service ownership variables are reserved');
     }
@@ -232,6 +235,7 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
   }); }
   async function startControlled() {
     const value = manifest(true); assertOwnedFiles(value);
+    meshServiceNode(layout.projectRoot, value.nodePath ?? '', value.environment?.PATH ?? '');
     if (entryDigest(value) !== value.entryDigest || value.packageVersion !== packageVersion) throw serviceError('LONGRUN_INSTALLATION_CHANGED', 'Installed entry or package changed; stop and install this version before starting');
     if (resolveLayout(layout.projectRoot).tasksDir !== value.tasksDir) throw serviceError('LONGRUN_INSTALLATION_CHANGED', 'Task layout changed; reinstall the stopped service before starting');
     const prior = status();
@@ -318,7 +322,11 @@ export function createLongrunServiceManager(options = {}, dependencies = {}) {
   }
   const start = () => controlled(startControlled);
   const stop = () => controlled(stopControlled);
-  const restart = () => controlled(async () => { await stopControlled(); return startControlled(); });
+  const restart = () => controlled(async () => {
+    const value = manifest(true);
+    meshServiceNode(layout.projectRoot, value.nodePath ?? '', value.environment?.PATH ?? '');
+    await stopControlled(); return startControlled();
+  });
   async function uninstall() { return controlled(async () => {
     const value = manifest(true); assertOwnedFiles(value); await stopControlled(); assertNoLiveProcesses();
     for (const kind of ['watch', 'tick']) fs.unlinkSync(paths[kind]);
